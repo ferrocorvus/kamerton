@@ -1,0 +1,979 @@
+/* ==========================================================================
+   КАМЕРТОН — ИНТЕРФЕЙС, СОСТОЯНИЕ И СОБЫТИЯ (js/ui.js)
+   Управление вкладками, дашбордом, «Рентгеном», шторкой и модалками.
+   ========================================================================== */
+(function (K) {
+  'use strict';
+
+  const { MODES, PROVIDER_MODELS, DEFAULT_PRESETS, DEMO_TEXT, CATEGORIES } = K.Dict;
+  const { escapeHtml, parseFb2Xml, extractDocxText } = K.Utils;
+  const { analyzeText } = K.Engine;
+
+  /* ==========================================================================
+     6. APP STATE & MULTI-PROVIDER AI CLIENT (GEMINI / DEEPSEEK / OPENROUTER)
+     ========================================================================== */
+  const K_PRESETS = 'kamerton_presets_v2';
+  const K_ACTIVE_PRESET = 'kamerton_active_preset_v2';
+  const K_SHOW_PERSONAL = 'kamerton_show_personal_v2';
+  const K_MODE = 'kamerton_mode_v2';
+  const K_OPTS = 'kamerton_opts_v2';
+  const K_THEME = 'kamerton_theme_v2';
+  const K_DRAFT = 'kamerton_draft_v2';
+  const K_API = 'kamerton_api_v2';
+
+  const state = {
+    modeId: 'prose',
+    presets: [],
+    activePresetId: 'none',
+    showPersonalPresets: true,
+    opts: { pov: '3rd', profanityStar: true, yoStrict: true },
+    api: { provider: 'gemini', model: 'gemini-3.5-flash-lite', key: '', style: '' },
+    text: '',
+    analysis: null,
+    activeTab: 'editor',
+    activeCategories: new Set(Object.keys(CATEGORIES)),
+    activeSeverity: 'all',
+    selectedIssueId: null,
+    ignoredKeys: new Set(),
+    groupIssues: false,
+    deepAiIssues: [],
+    deepAiVerdict: null,
+    aiAbort: null,
+    variantCache: new Map()
+  };
+
+  const getMode = () => MODES[state.modeId] || MODES.prose;
+  const getPreset = () => state.presets.find(p => p.id === state.activePresetId) || state.presets[0];
+
+  async function fetchAiVariants(iss) {
+    return K.AI.fetchAiVariants({
+      iss,
+      analysis: state.analysis,
+      mode: getMode(),
+      preset: getPreset(),
+      opts: state.opts,
+      api: state.api
+    });
+  }
+
+  async function runDeepAiAudit() {
+    if (!state.api.key) { openApiModal(); showToast('Сначала подключите API-ключ'); return; }
+    if (!el.sourceText.value.trim()) { showToast('Вставьте текст для анализа'); return; }
+    if (!state.analysis) runAnalysis(true);
+
+    const bodyParas = state.analysis.paragraphs.filter(
+      p => !p.isEmpty && !p.isSceneBreak && !p.isFooterSep && !p.isFooter && !p.isInlineFootnote && !p.isAuthorNote && !p.isChapterHeader
+    );
+    if (!bodyParas.length) { showToast('Нет текста для проверки'); return; }
+
+    state.aiAbort = new AbortController();
+    el.aiProgress.classList.remove('hidden');
+    el.btnAiAudit.disabled = true;
+
+    try {
+      const { found, avgScore, summary } = await K.AI.runDeepAuditChunks({
+        bodyParas,
+        mode: getMode(),
+        preset: getPreset(),
+        api: state.api,
+        signal: state.aiAbort.signal,
+        onProgress: (pct, label) => {
+          if (label) el.aiProgressText.textContent = label;
+          el.aiProgressFill.style.width = `${pct}%`;
+        }
+      });
+
+      state.deepAiIssues = found;
+      state.deepAiVerdict = { score: avgScore, summary };
+      state.activeCategories.add('ai_deep');
+      runAnalysis(true);
+      showToast(`ИИ-аудит завершён · замечаний: ${found.length}`);
+    } catch (err) {
+      if (err.name === 'AbortError') showToast('Аудит остановлен');
+      else showToast('Ошибка API: ' + err.message);
+    } finally {
+      el.aiProgress.classList.add('hidden');
+      el.btnAiAudit.disabled = false;
+      state.aiAbort = null;
+    }
+  }
+
+  /* ==========================================================================
+     7. DOM & RENDERERS
+     ========================================================================== */
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    btnApiModal: $('btnApiModal'), apiDot: $('apiDot'),
+    btnTheme: $('btnTheme'), iconSun: $('iconSun'), iconMoon: $('iconMoon'),
+    btnMenu: $('btnMenu'), menuPopover: $('menuPopover'),
+    fileInput: $('fileInput'), menuCopy: $('menuCopy'), menuDownload: $('menuDownload'),
+    menuPovToggle: $('menuPovToggle'), menuPovLabel: $('menuPovLabel'),
+    menuSiteStd: $('menuSiteStd'), menuSiteStdLabel: $('menuSiteStdLabel'),
+    menuYoToggle: $('menuYoToggle'), menuYoLabel: $('menuYoLabel'),
+    menuOpenPresets: $('menuOpenPresets'),
+    modeSegmented: $('modeSegmented'), btnPresets: $('btnPresets'), activePresetLabel: $('activePresetLabel'),
+    tabEditor: $('tabEditor'), tabXray: $('tabXray'),
+    btnAnalyze: $('btnAnalyze'), btnAiAudit: $('btnAiAudit'),
+    aiProgress: $('aiProgress'), aiProgressText: $('aiProgressText'), aiProgressFill: $('aiProgressFill'), btnCancelAi: $('btnCancelAi'),
+    dashboard: $('dashboard'), verdictRow: $('verdictRow'), metricsStrip: $('metricsStrip'),
+    categoryPills: $('categoryPills'), severityPills: $('severityPills'),
+    viewEditor: $('viewEditor'), viewXray: $('viewXray'),
+    sourceText: $('sourceText'), liveCounter: $('liveCounter'), chkMonoFont: $('chkMonoFont'),
+    btnClearEditor: $('btnClearEditor'), emptyHelper: $('emptyHelper'), btnInsertDemo: $('btnInsertDemo'),
+    chapterPaper: $('chapterPaper'),
+    desktopIssuePos: $('desktopIssuePos'), desktopIssueBody: $('desktopIssueBody'),
+    rhythmAvgLabel: $('rhythmAvgLabel'), rhythmVerdict: $('rhythmVerdict'), rhythmChart: $('rhythmChart'), rhythmPicked: $('rhythmPicked'),
+    footnotesCard: $('footnotesCard'), footnoteSummary: $('footnoteSummary'),
+    issueList: $('issueList'), issueListCount: $('issueListCount'), chkGroupIssues: $('chkGroupIssues'),
+    sheetBackdrop: $('sheetBackdrop'), bottomSheet: $('bottomSheet'),
+    sheetIssuePos: $('sheetIssuePos'), sheetIssueBody: $('sheetIssueBody'),
+    btnSheetPrev: $('btnSheetPrev'), btnSheetNext: $('btnSheetNext'), btnSheetClose: $('btnSheetClose'),
+    presetsModal: $('presetsModal'), presetGrid: $('presetGrid'), chkShowPersonal: $('chkShowPersonal'),
+    presetJsonArea: $('presetJsonArea'), presetJsonErr: $('presetJsonErr'),
+    btnClosePresets: $('btnClosePresets'), btnCancelPresets: $('btnCancelPresets'),
+    btnSavePreset: $('btnSavePreset'), btnNewPreset: $('btnNewPreset'),
+    btnExportPreset: $('btnExportPreset'), importPresetInput: $('importPresetInput'), btnResetPresets: $('btnResetPresets'),
+    apiModal: $('apiModal'), apiProviderSelect: $('apiProviderSelect'), apiModelInput: $('apiModelInput'),
+    modelSuggestions: $('modelSuggestions'), apiKeyInput: $('apiKeyInput'), apiStyleInput: $('apiStyleInput'),
+    apiTestStatus: $('apiTestStatus'), btnCloseApi: $('btnCloseApi'), btnCancelApi: $('btnCancelApi'),
+    btnSaveApi: $('btnSaveApi'), btnTestApi: $('btnTestApi'), btnClearApi: $('btnClearApi'),
+    toast: $('toast')
+  };
+
+  let toastTimer = null;
+  function showToast(msg) {
+    el.toast.textContent = msg;
+    el.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2600);
+  }
+
+  function syncMenuLabels() {
+    el.menuPovLabel.textContent = `Лицо: ${state.opts.pov === '1st' ? '1-е (я / меня)' : '3-е (он / она)'}`;
+    el.menuSiteStdLabel.textContent = `Мат со звёздочкой (*): ${state.opts.profanityStar ? 'Вкл' : 'Выкл'}`;
+    el.menuYoLabel.textContent = `Тотальная Ё-фикация: ${state.opts.yoStrict ? 'Вкл' : 'Выкл'}`;
+    el.apiDot.classList.toggle('on', Boolean(state.api.key));
+    const p = getPreset();
+    el.activePresetLabel.textContent = p.id === 'none' ? 'Глоссарий: Стандарт' : `Пресет: ${p.name}`;
+    el.btnPresets.classList.toggle('active-preset', p.id !== 'none');
+  }
+
+  function updateLiveCounter() {
+    const txt = el.sourceText.value;
+    const words = (txt.match(/[а-яёА-ЯЁa-zA-Z0-9*]+/g) || []).length;
+    const paras = txt.split('\n').filter(l => l.trim().length > 0 && !/^(\*{3,}|•(\s*•){2,}|---+)$/.test(l.trim())).length;
+    el.liveCounter.textContent = `${words.toLocaleString('ru-RU')} слов · ${txt.length.toLocaleString('ru-RU')} знаков · ${paras} абз.`;
+    el.emptyHelper.classList.toggle('hidden', txt.trim().length > 0);
+  }
+
+  function getFilteredIssues() {
+    if (!state.analysis) return [];
+    return state.analysis.issues.filter(i => state.activeCategories.has(i.category) && (state.activeSeverity === 'all' || i.severity === state.activeSeverity));
+  }
+
+  function renderDashboard() {
+    if (!state.analysis) { el.dashboard.classList.add('hidden'); return; }
+    el.dashboard.classList.remove('hidden');
+    const { stats, issues } = state.analysis;
+    const wordsK = Math.max(stats.words / 1000, 0.25);
+
+    const aiRisk = state.deepAiVerdict
+      ? Math.round(stats.aiRisk * 0.45 + state.deepAiVerdict.score * 0.55)
+      : stats.aiRisk;
+    const liveliness = Math.max(0, 100 - aiRisk);
+
+    const r = 32, circ = 2 * Math.PI * r;
+    const offset = circ * (1 - liveliness / 100);
+    let stCls = 'ok', stLabel = 'Живой текст', strokeCol = 'var(--ok-border)', title = 'Звучит как живой автор';
+    if (aiRisk >= 55) { stCls = 'err'; stLabel = 'Заметен ИИ'; strokeCol = 'var(--err-border)'; title = 'Заметен «нейросетевой душок»'; }
+    else if (aiRisk >= 26) { stCls = 'warn'; stLabel = 'Есть следы'; strokeCol = 'var(--warn-border)'; title = 'Есть отдельные штампы / калька'; }
+
+    const rhythmNote = stats.sentences < 8
+      ? 'Слишком короткий отрывок для оценки волны.'
+      : stats.burstiness >= 5.8
+        ? `Ритм живой (разброс ${stats.burstiness.toFixed(1)} — естественная волна).`
+        : stats.burstiness >= 4.4
+          ? `Ритм умеренный (разброс ${stats.burstiness.toFixed(1)}).`
+          : `Ритм монотонный (разброс ${stats.burstiness.toFixed(1)} — ровный «забор»).`;
+
+    el.verdictRow.innerHTML = `
+      <div class="ring-wrap" title="Индекс живости текста (100 — идеально живой текст)">
+        <svg viewBox="0 0 78 78">
+          <circle class="ring-bg" cx="39" cy="39" r="${r}"></circle>
+          <circle class="ring-fg" cx="39" cy="39" r="${r}" stroke="${strokeCol}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"></circle>
+        </svg>
+        <div class="ring-center">
+          <span class="ring-num">${liveliness}</span>
+          <span class="ring-lbl">живость</span>
+        </div>
+      </div>
+      <div class="verdict-body">
+        <div class="verdict-title-line">
+          <h2 class="verdict-title">${title}</h2>
+          <span class="status-chip ${stCls}">${stLabel} · риск ИИ ${aiRisk}%</span>
+        </div>
+        <p class="verdict-desc">
+          ${rhythmNote} Штампы ИИ: ${stats.aiRate === 0 ? 'нет' : stats.aiRate.toFixed(1) + '/1000 сл.'} · Канцелярит и стиль: ${stats.styleRate.toFixed(1)}/1000 сл. · Мусор: ${stats.noiseRate.toFixed(1)}/1000 сл.
+          <span style="color:var(--text-muted);">(Типографика, Ё и сноски на оценку ИИ не влияют.)</span>
+        </p>
+        ${state.deepAiVerdict ? `
+          <div class="verdict-ai-box"><strong>ИИ-аудит (${state.api.model} · риск ${state.deepAiVerdict.score}%):</strong> ${escapeHtml(state.deepAiVerdict.summary)}</div>
+        ` : ''}
+      </div>
+    `;
+
+    const aiC = issues.filter(i => i.category === 'ai').length / wordsK;
+    const stC = issues.filter(i => i.category === 'style' || i.category === 'calque').length / wordsK;
+    const nsC = issues.filter(i => i.category === 'noise').length / wordsK;
+    const ttC = issues.filter(i => i.category === 'tautology').length / wordsK;
+    const tcE = issues.filter(i => (i.category === 'tech' || i.category === 'glossary') && i.severity === 'error').length;
+
+    const cards = [
+      { l: 'Следы ИИ', v: aiC.toFixed(1), s: '/ 1000 сл.', lv: aiC <= 2 ? 'ok' : aiC <= 5 ? 'warn' : 'err' },
+      { l: 'Стиль и калька', v: stC.toFixed(1), s: '/ 1000 сл.', lv: stC <= 3 ? 'ok' : stC <= 7 ? 'warn' : 'err' },
+      { l: 'Мусор и фильтры', v: nsC.toFixed(1), s: '/ 1000 сл.', lv: nsC <= 10 ? 'ok' : nsC <= 20 ? 'warn' : 'err' },
+      { l: 'Повторы и фокус', v: ttC.toFixed(1), s: '/ 1000 сл.', lv: ttC <= 6 ? 'ok' : ttC <= 13 ? 'warn' : 'err' },
+      { l: 'Типографика / лор', v: String(tcE), s: 'ошибок', lv: tcE === 0 ? 'ok' : tcE <= 3 ? 'warn' : 'err' }
+    ];
+
+    el.metricsStrip.innerHTML = cards.map(c => `
+      <div class="m-card">
+        <span class="m-label">${c.l}</span>
+        <div class="m-val-row">
+          <span class="m-val"><span class="dot ${c.lv}"></span>${c.v}</span>
+          <span class="m-sub">${c.s}</span>
+        </div>
+      </div>
+    `).join('');
+
+    el.categoryPills.innerHTML = Object.entries(CATEGORIES).map(([k, m]) => {
+      const cnt = issues.filter(i => i.category === k).length;
+      if (cnt === 0 && (k === 'ai_deep' || k === 'glossary')) return '';
+      const act = state.activeCategories.has(k) ? 'active' : '';
+      const aiCls = k === 'ai_deep' ? ' pill-ai' : '';
+      return `<button class="pill ${act}${aiCls}" data-cat="${k}">${m.label} <span class="cnt">${cnt}</span></button>`;
+    }).join('');
+
+    const sevs = [
+      { k: 'all', l: 'Все', c: issues.length },
+      { k: 'error', l: 'Ошибки', c: issues.filter(i => i.severity === 'error').length, d: 'err' },
+      { k: 'warn', l: 'Внимание', c: issues.filter(i => i.severity === 'warn').length, d: 'warn' },
+      { k: 'info', l: 'Инфо', c: issues.filter(i => i.severity === 'info').length, d: 'info' }
+    ];
+    el.severityPills.innerHTML = sevs.map(s => `
+      <button class="pill ${state.activeSeverity === s.k ? 'active' : ''}" data-sev="${s.k}">
+        ${s.d ? `<span class="dot ${s.d === 'info' ? '' : s.d}" style="${s.d === 'info' ? 'background:var(--info-border);' : ''}"></span>` : ''}${s.l} <span class="cnt">${s.c}</span>
+      </button>
+    `).join('');
+  }
+
+  function renderChapterPaper() {
+    if (!state.analysis) return;
+    const filtered = getFilteredIssues();
+    const byPara = new Map();
+    for (const iss of filtered) {
+      if (!byPara.has(iss.paraIdx)) byPara.set(iss.paraIdx, []);
+      byPara.get(iss.paraIdx).push(iss);
+    }
+
+    const parts = [];
+    for (const p of state.analysis.paragraphs) {
+      if (p.isEmpty) continue;
+      if (p.isSceneBreak) { parts.push(`<div class="para-block scene-break">${escapeHtml(p.text.trim())}</div>`); continue; }
+      if (p.isFooterSep) { parts.push(`<div class="para-block footer-sep">Сноски и примечания</div>`); continue; }
+      if (p.isInlineFootnote || p.isFooter) {
+        parts.push(`<div class="para-block meta-block"><div class="meta-tag">Сноска</div><div>${escapeHtml(p.text)}</div></div>`);
+        continue;
+      }
+      if (p.isAuthorNote) {
+        parts.push(`<div class="para-block meta-block author-note"><div class="meta-tag">Примечание автора</div><div>${escapeHtml(p.text)}</div></div>`);
+        continue;
+      }
+
+      const pIss = byPara.get(p.index) || [];
+      const badges = pIss.filter(i => i.isParaLevel);
+      const inlines = pIss.filter(i => !i.isParaLevel);
+
+      const rank = { error: 0, warn: 1, info: 2 };
+      inlines.sort((a, b) => a.start - b.start || rank[a.severity] - rank[b.severity]);
+      const clean = [];
+      let lastEnd = p.start;
+      for (const iss of inlines) {
+        if (iss.start >= lastEnd && iss.end <= p.end) { clean.push(iss); lastEnd = iss.end; }
+      }
+
+      let html = '', pos = p.start;
+      for (const iss of clean) {
+        if (iss.start > pos) html += escapeHtml(p.text.slice(pos - p.start, iss.start - p.start));
+        const sel = iss.id === state.selectedIssueId ? ' selected' : '';
+        const cls = iss.category === 'ai_deep' ? 'hl-ai_deep' : `hl-${iss.severity}`;
+        html += `<mark class="hl ${cls}${sel}" data-issue-id="${iss.id}">${escapeHtml(p.text.slice(iss.start - p.start, iss.end - p.start))}</mark>`;
+        pos = iss.end;
+      }
+      if (pos < p.end) html += escapeHtml(p.text.slice(pos - p.start));
+
+      const bHtml = badges.length
+        ? `<div class="para-badges">${badges.map(b => `<span class="para-badge sev-${b.severity}${b.id === state.selectedIssueId ? ' selected' : ''}" data-issue-id="${b.id}">${escapeHtml(b.badge || b.shortTitle)}</span>`).join('')}</div>`
+        : '';
+
+      parts.push(`<div class="para-block" data-para-idx="${p.index}">${bHtml}${html}</div>`);
+    }
+
+    el.chapterPaper.innerHTML = parts.length ? parts.join('') : '<div class="empty-note" style="text-align:center;padding:36px 0;">Текст пуст.</div>';
+  }
+
+  function getSnippet(iss) {
+    const p = state.analysis.paragraphs[iss.paraIdx];
+    if (!p) return escapeHtml(iss.text);
+    if (iss.isParaLevel) return escapeHtml(p.text.slice(0, 105)) + (p.text.length > 105 ? '…' : '');
+    const rs = Math.max(0, iss.start - p.start), re = Math.min(p.text.length, iss.end - p.start);
+    return `${rs > 26 ? '…' : ''}${escapeHtml(p.text.slice(Math.max(0, rs - 26), rs))}<b>${escapeHtml(p.text.slice(rs, re))}</b>${escapeHtml(p.text.slice(re, Math.min(p.text.length, re + 26)))}${re + 26 < p.text.length ? '…' : ''}`;
+  }
+
+  function renderIssueList() {
+    const list = getFilteredIssues();
+    el.issueListCount.textContent = list.length;
+    if (!list.length) { el.issueList.innerHTML = '<div class="empty-note">По выбранным фильтрам чисто.</div>'; return; }
+
+    const dotCol = (i) => i.category === 'ai_deep' ? 'var(--ai-accent)' : i.severity === 'error' ? 'var(--err-border)' : i.severity === 'warn' ? 'var(--warn-border)' : 'var(--info-border)';
+
+    if (state.groupIssues) {
+      const groups = new Map();
+      for (const iss of list) {
+        const gk = `${iss.severity}|${iss.shortTitle}`;
+        if (!groups.has(gk)) groups.set(gk, []);
+        groups.get(gk).push(iss);
+      }
+      el.issueList.innerHTML = Array.from(groups.values()).map(arr => {
+        const f = arr[0];
+        return `
+          <div class="issue-row${f.id === state.selectedIssueId ? ' selected' : ''}" data-issue-id="${f.id}">
+            <div class="issue-row-top">
+              <span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot" style="background:${dotCol(f)};"></span>${escapeHtml(f.shortTitle)}</span>
+              <span style="color:var(--text-muted);">${arr.length}×</span>
+            </div>
+            <div class="issue-row-ctx">${getSnippet(f)}</div>
+          </div>`;
+      }).join('');
+      return;
+    }
+
+    el.issueList.innerHTML = list.slice(0, 250).map(iss => `
+      <div class="issue-row${iss.id === state.selectedIssueId ? ' selected' : ''}" data-issue-id="${iss.id}">
+        <div class="issue-row-top">
+          <span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot" style="background:${dotCol(iss)};"></span>${escapeHtml(iss.shortTitle)}</span>
+          <span style="color:var(--text-muted);font-weight:400;white-space:nowrap;">абз. ${iss.paraDisplayNum}</span>
+        </div>
+        <div class="issue-row-ctx">${getSnippet(iss)}</div>
+      </div>
+    `).join('');
+  }
+
+  function buildInspectorHtml(iss) {
+    const pObj = state.analysis.paragraphs[iss.paraIdx];
+    const defRepl = iss.replace !== undefined ? iss.replace : (!iss.isParaLevel ? iss.text : '');
+    const cached = state.variantCache.get(iss.id);
+    const stCls = iss.severity === 'error' ? 'err' : iss.severity === 'warn' ? 'warn' : 'ok';
+    const stTxt = iss.category === 'ai_deep' ? 'ИИ-аудит' : iss.severity === 'error' ? 'Ошибка' : iss.severity === 'warn' ? 'Внимание' : 'Инфо';
+    const hasChips = (iss.chips && iss.chips.length > 0) || iss.canDelete;
+
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span class="status-chip ${stCls}">${stTxt}</span>
+        <span style="font-size:12px;color:var(--text-muted);">${CATEGORIES[iss.category].label}</span>
+      </div>
+      <div class="quote-box">${escapeHtml(iss.text)}</div>
+      <p class="detail-reason">${escapeHtml(iss.reason)}</p>
+      ${iss.suggest ? `<div class="detail-hint">${escapeHtml(iss.suggest)}</div>` : ''}
+
+      ${hasChips ? `
+        <div class="chips-wrap">
+          ${(iss.chips || []).map(ch => `<button class="chip-btn" data-quick-repl="${escapeHtml(ch)}">${escapeHtml(ch)}</button>`).join('')}
+          ${iss.canDelete ? `<button class="chip-btn del" data-quick-del="1">Удалить слово</button>` : ''}
+        </div>
+      ` : ''}
+
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <button class="btn btn-ai-outline btn-sm" data-ask-ai="1">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+          ${cached ? 'Обновить живые варианты (ИИ)' : 'Подобрать живые варианты (ИИ)'}
+        </button>
+        ${cached ? `
+          <div class="ai-var-list">
+            ${cached.map((v, idx) => `
+              <button class="ai-var-btn" data-ai-idx="${idx}">
+                <span>${escapeHtml(v.text)}</span>
+                ${v.note ? `<span class="ai-var-note">${v.isFullPara ? '[весь абзац] · ' : ''}${escapeHtml(v.note)}</span>` : ''}
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+
+      ${!iss.isParaLevel ? `
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <input class="field-input js-repl-in" type="text" value="${escapeHtml(defRepl)}" placeholder="Своя замена..." />
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button class="btn btn-primary btn-sm js-apply">Применить</button>
+            <button class="btn btn-sm js-toggle-para">Весь абзац</button>
+            <button class="btn btn-ghost btn-sm js-ignore">Игнорировать</button>
+          </div>
+        </div>
+      ` : `
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button class="btn btn-primary btn-sm js-toggle-para">Редактировать абзац</button>
+          <button class="btn btn-ghost btn-sm js-ignore">Игнорировать</button>
+        </div>
+      `}
+
+      <div class="js-para-box hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--border);">
+        <textarea class="field-textarea js-para-ta">${escapeHtml(pObj ? pObj.text : '')}</textarea>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-primary btn-sm js-save-para">Сохранить абзац</button>
+          <button class="btn btn-sm js-cancel-para">Отмена</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindInspector(box, iss) {
+    const pObj = state.analysis.paragraphs[iss.paraIdx];
+    box.querySelectorAll('[data-quick-repl]').forEach(b => b.addEventListener('click', () => applyReplacement(iss.start, iss.end, b.dataset.quickRepl)));
+    const del = box.querySelector('[data-quick-del]');
+    if (del) del.addEventListener('click', () => {
+      const c = el.sourceText.value;
+      let s = iss.start, e = iss.end;
+      if (c[e] === ' ') e++; else if (s > 0 && c[s - 1] === ' ') s--;
+      applyReplacement(s, e, '');
+    });
+    const ask = box.querySelector('[data-ask-ai]');
+    if (ask) ask.addEventListener('click', async () => {
+      if (!state.api.key) { closeBottomSheet(); openApiModal(); showToast('Подключите ключ API для живых вариантов'); return; }
+      ask.disabled = true; ask.textContent = 'Подбираю варианты...';
+      try {
+        const vars = await fetchAiVariants(iss);
+        state.variantCache.set(iss.id, vars);
+        renderActiveIssue();
+      } catch (err) {
+        showToast('Ошибка API: ' + err.message);
+        ask.disabled = false; ask.textContent = 'Подобрать живые варианты (ИИ)';
+      }
+    });
+    box.querySelectorAll('[data-ai-idx]').forEach(b => b.addEventListener('click', () => {
+      const v = (state.variantCache.get(iss.id) || [])[Number(b.dataset.aiIdx)];
+      if (!v) return;
+      if (v.isFullPara && pObj) applyReplacement(pObj.start, pObj.end, v.text.replace(/\n+/g, ' '));
+      else applyReplacement(iss.start, iss.end, v.text);
+    }));
+    const app = box.querySelector('.js-apply');
+    if (app) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, box.querySelector('.js-repl-in').value));
+    const tp = box.querySelector('.js-toggle-para'), pb = box.querySelector('.js-para-box');
+    if (tp && pb) tp.addEventListener('click', () => pb.classList.toggle('hidden'));
+    const sp = box.querySelector('.js-save-para');
+    if (sp && pObj) sp.addEventListener('click', () => applyReplacement(pObj.start, pObj.end, box.querySelector('.js-para-ta').value.replace(/\n+/g, ' ')));
+    const cp = box.querySelector('.js-cancel-para');
+    if (cp && pb) cp.addEventListener('click', () => pb.classList.add('hidden'));
+    const ig = box.querySelector('.js-ignore');
+    if (ig) ig.addEventListener('click', () => { state.ignoredKeys.add(iss.key); state.selectedIssueId = null; closeBottomSheet(); runAnalysis(false); showToast('Находка скрыта'); });
+  }
+
+  function renderActiveIssue() {
+    if (!state.analysis || !state.selectedIssueId) {
+      el.desktopIssuePos.textContent = '';
+      el.desktopIssueBody.innerHTML = '<div class="empty-note">Нажмите на любое подчёркнутое слово или метку над абзацем, чтобы увидеть причину, быстрые замены или запросить варианты у ИИ.</div>';
+      return;
+    }
+    const iss = state.analysis.issues.find(i => i.id === state.selectedIssueId);
+    if (!iss) { state.selectedIssueId = null; closeBottomSheet(); renderActiveIssue(); return; }
+    const pos = `Абзац ${iss.paraDisplayNum}`;
+    const html = buildInspectorHtml(iss);
+    el.desktopIssuePos.textContent = pos; el.desktopIssueBody.innerHTML = html; bindInspector(el.desktopIssueBody, iss);
+    el.sheetIssuePos.textContent = pos; el.sheetIssueBody.innerHTML = html; bindInspector(el.sheetIssueBody, iss);
+  }
+
+  function renderRhythmChart() {
+    if (!state.analysis) return;
+    const { stats } = state.analysis;
+    el.rhythmAvgLabel.textContent = `средн. ${stats.avgLen.toFixed(1)} сл.`;
+    const mood = stats.sentences < 8 ? 'Недостаточно фраз для оценки волны.'
+      : stats.burstiness >= 5.8 ? '<b>Живая волна</b> — естественное чередование длины.'
+      : stats.burstiness >= 4.4 ? '<b>Ровный пульс</b> — допустимый, но спокойный ритм.'
+      : '<b>Монотонный «забор»</b> — фразы слишком похожей длины.';
+    el.rhythmVerdict.innerHTML = `${mood}<div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Коротких ${stats.shortPct}% · Средних ${stats.medPct}% · Длинных ${stats.longPct}%</div>`;
+
+    const cv = el.rhythmChart;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = cv.parentElement.getBoundingClientRect();
+    const w = Math.max(120, rect.width - 12), h = Math.max(48, rect.height - 12);
+    cv.width = w * dpr; cv.height = h * dpr;
+    const ctx = cv.getContext('2d');
+    ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
+    const meta = stats.sentenceMeta;
+    if (!meta.length) return;
+    const maxL = Math.max(28, ...meta.map(x => x.wordCount));
+    const bw = w / meta.length;
+    const cs = getComputedStyle(document.documentElement);
+    const cM = cs.getPropertyValue('--accent').trim(), cS = cs.getPropertyValue('--warn-border').trim(), cL = cs.getPropertyValue('--err-border').trim();
+    for (let i = 0; i < meta.length; i++) {
+      const v = meta[i].wordCount, bh = Math.max(3, (v / maxL) * (h - 6));
+      ctx.fillStyle = v <= 4 ? cS : v >= 25 ? cL : cM;
+      ctx.fillRect(i * bw, h - bh, Math.max(1.5, bw - 0.8), bh);
+    }
+  }
+
+  function renderFootnotes() {
+    if (!state.analysis) return;
+    const fn = state.analysis.footnoteReport;
+    if (!fn.bodyNums.length && !fn.definedNums.length) { el.footnotesCard.classList.add('hidden'); return; }
+    el.footnotesCard.classList.remove('hidden');
+    const rows = [
+      `<div>В тексте: <b>${fn.bodyNums.length ? fn.bodyNums.join(', ') : 'нет'}</b> · Расшифровки: <b>${fn.definedNums.length ? fn.definedNums.join(', ') : 'нет'}</b></div>`
+    ];
+    if (fn.missingDefs.length) rows.push(`<div style="color:var(--err-text);">Нет расшифровки для: ${fn.missingDefs.join(', ')}</div>`);
+    if (fn.unusedDefs.length) rows.push(`<div style="color:var(--warn-text);">Не упомянуты в тексте: ${fn.unusedDefs.join(', ')}</div>`);
+    if (fn.hasInline) {
+      rows.push(`<div style="color:var(--info-text);">Сноски внутри текста распознаны и исключены из проверки стиля.</div>`);
+      rows.push(`<div><button id="btnMoveFn" class="btn btn-sm">Собрать все сноски вниз за ---</button></div>`);
+    }
+    if (!fn.missingDefs.length && !fn.unusedDefs.length) rows.push(`<div style="color:var(--ok-text);">Все сноски парные.</div>`);
+    el.footnoteSummary.innerHTML = rows.join('');
+    const b = $('btnMoveFn');
+    if (b) b.addEventListener('click', moveInlineFootnotes);
+  }
+
+  function moveInlineFootnotes() {
+    const lines = el.sourceText.value.split('\n');
+    const body = [], collected = [];
+    let sep = false;
+    for (const l of lines) {
+      if (/^\s*---+\s*$/.test(l)) { sep = true; body.push(l); continue; }
+      if (!sep && /^\s*(?:\[\d+\]|\{\d+\})\s+\S/.test(l)) collected.push(l.trim());
+      else body.push(l);
+    }
+    if (!collected.length) return;
+    let out = body.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+    out += (sep ? '\n' : '\n\n---\n') + collected.join('\n');
+    el.sourceText.value = out;
+    saveDraft(); updateLiveCounter(); runAnalysis(false);
+    showToast(`Сносок перенесено вниз: ${collected.length}`);
+  }
+
+  /* ==========================================================================
+     8. INTERACTIONS, MODALS & PERSISTENCE
+     ========================================================================== */
+  function saveDraft() {
+    try { if (el.sourceText.value.length < 450000) localStorage.setItem(K_DRAFT, el.sourceText.value); } catch (e) {}
+  }
+  function saveOpts() {
+    try {
+      localStorage.setItem(K_MODE, state.modeId);
+      localStorage.setItem(K_OPTS, JSON.stringify(state.opts));
+      localStorage.setItem(K_ACTIVE_PRESET, state.activePresetId);
+      localStorage.setItem(K_SHOW_PERSONAL, state.showPersonalPresets ? '1' : '0');
+    } catch (e) {}
+  }
+
+  function applyReplacement(start, end, repl) {
+    const sy = window.scrollY;
+    const updated = el.sourceText.value.slice(0, start) + repl + el.sourceText.value.slice(end);
+    el.sourceText.value = updated;
+    state.text = updated;
+    state.selectedIssueId = null;
+    state.variantCache.clear();
+    closeBottomSheet();
+    saveDraft(); updateLiveCounter(); runAnalysis(false);
+    window.scrollTo({ top: sy });
+    showToast('Правка применена');
+  }
+
+  function runAnalysis(switchXray = true) {
+    state.text = el.sourceText.value;
+    saveDraft();
+    state.analysis = analyzeText(state.text, getMode(), getPreset(), state.opts, state.ignoredKeys, state.deepAiIssues);
+    renderDashboard();
+    renderChapterPaper();
+    renderIssueList();
+    renderActiveIssue();
+    renderFootnotes();
+    if (switchXray) setTab('xray');
+    requestAnimationFrame(renderRhythmChart);
+  }
+
+  function setTab(tab) {
+    state.activeTab = tab;
+    if (tab === 'editor') {
+      closeBottomSheet();
+      el.tabEditor.classList.add('active'); el.tabXray.classList.remove('active');
+      el.viewEditor.classList.remove('hidden'); el.viewXray.classList.add('hidden');
+    } else {
+      if (!state.analysis) runAnalysis(false);
+      el.tabXray.classList.add('active'); el.tabEditor.classList.remove('active');
+      el.viewXray.classList.remove('hidden'); el.viewEditor.classList.add('hidden');
+      requestAnimationFrame(renderRhythmChart);
+    }
+  }
+
+  function openBottomSheet() {
+    if (window.innerWidth > 960) return;
+    el.sheetBackdrop.classList.add('open'); el.bottomSheet.classList.add('open');
+    el.bottomSheet.setAttribute('aria-hidden', 'false');
+  }
+  function closeBottomSheet() {
+    el.sheetBackdrop.classList.remove('open'); el.bottomSheet.classList.remove('open');
+    el.bottomSheet.setAttribute('aria-hidden', 'true');
+  }
+
+  function selectIssue(id, scrollMark = false, openSheet = true) {
+    if (state.selectedIssueId) document.querySelectorAll(`[data-issue-id="${state.selectedIssueId}"].selected`).forEach(n => n.classList.remove('selected'));
+    state.selectedIssueId = id;
+    document.querySelectorAll(`[data-issue-id="${id}"]`).forEach(n => n.classList.add('selected'));
+    renderActiveIssue();
+    if (openSheet) openBottomSheet();
+    if (scrollMark) {
+      const t = el.chapterPaper.querySelector(`[data-issue-id="${id}"]`);
+      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  function stepIssue(dir) {
+    const list = getFilteredIssues();
+    if (!list.length) return;
+    const idx = list.findIndex(i => i.id === state.selectedIssueId);
+    selectIssue(list[idx === -1 ? 0 : (idx + dir + list.length) % list.length].id, true, true);
+  }
+
+  // Presets modal
+  function renderPresetsModal() {
+    el.chkShowPersonal.checked = state.showPersonalPresets;
+    const visible = state.presets.filter(p => !p.personal || state.showPersonalPresets);
+    el.presetGrid.innerHTML = visible.map(p => `
+      <button class="preset-card${p.id === state.activePresetId ? ' active' : ''}" data-pid="${escapeHtml(p.id)}">
+        <span class="preset-card-title">${escapeHtml(p.name)}</span>
+        <span class="preset-card-sub">${escapeHtml(p.subtitle || (p.personal ? 'Личный пресет' : 'Пользовательский глоссарий'))}</span>
+      </button>
+    `).join('');
+    el.presetJsonArea.value = JSON.stringify(getPreset(), null, 2);
+    el.presetJsonErr.classList.add('hidden');
+  }
+
+  function openPresetsModal() { el.menuPopover.classList.remove('open'); renderPresetsModal(); el.presetsModal.classList.add('open'); }
+  function closePresetsModal() { el.presetsModal.classList.remove('open'); }
+
+  // API modal
+  function fillModelSuggestions() {
+    const list = PROVIDER_MODELS[el.apiProviderSelect.value] || [];
+    el.modelSuggestions.innerHTML = list.map(m => `<option value="${m}">`).join('');
+  }
+  function openApiModal() {
+    el.apiProviderSelect.value = state.api.provider;
+    fillModelSuggestions();
+    el.apiModelInput.value = state.api.model;
+    el.apiKeyInput.value = state.api.key;
+    el.apiStyleInput.value = state.api.style;
+    el.apiTestStatus.textContent = '';
+    el.apiModal.classList.add('open');
+  }
+  function closeApiModal() { el.apiModal.classList.remove('open'); }
+
+  /* ==========================================================================
+     9. EVENT LISTENERS
+     ========================================================================== */
+  let draftT = null;
+  el.sourceText.addEventListener('input', () => { updateLiveCounter(); clearTimeout(draftT); draftT = setTimeout(saveDraft, 400); });
+  el.chkMonoFont.addEventListener('change', () => el.sourceText.classList.toggle('mono', el.chkMonoFont.checked));
+  el.btnInsertDemo.addEventListener('click', () => {
+    if (el.sourceText.value.trim()) return;
+    el.sourceText.value = DEMO_TEXT;
+    state.modeId = 'prose';
+    el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === 'prose'));
+    updateLiveCounter(); runAnalysis(true);
+    showToast('Загружен демонстрационный отрывок');
+  });
+
+  el.modeSegmented.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mode]');
+    if (!btn) return;
+    state.modeId = btn.dataset.mode;
+    el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+    saveOpts();
+    if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
+    showToast(`Режим: ${getMode().name}`);
+  });
+
+  el.tabEditor.addEventListener('click', () => setTab('editor'));
+  el.tabXray.addEventListener('click', () => setTab('xray'));
+  el.btnAnalyze.addEventListener('click', () => {
+    if (!el.sourceText.value.trim()) { showToast('Сначала вставьте текст'); return; }
+    state.deepAiIssues = []; state.deepAiVerdict = null;
+    runAnalysis(true);
+    showToast('Проверка завершена');
+  });
+  el.btnAiAudit.addEventListener('click', runDeepAiAudit);
+  el.btnCancelAi.addEventListener('click', () => { if (state.aiAbort) state.aiAbort.abort(); });
+
+  // Menu popover
+  el.btnMenu.addEventListener('click', (e) => { e.stopPropagation(); el.menuPopover.classList.toggle('open'); });
+  document.addEventListener('click', (e) => { if (!el.menuPopover.contains(e.target) && e.target !== el.btnMenu) el.menuPopover.classList.remove('open'); });
+
+  el.menuPovToggle.addEventListener('click', () => {
+    state.opts.pov = state.opts.pov === '3rd' ? '1st' : '3rd';
+    saveOpts(); syncMenuLabels();
+    if (state.analysis) runAnalysis(false);
+    showToast(el.menuPovLabel.textContent);
+  });
+  el.menuSiteStd.addEventListener('click', () => {
+    state.opts.profanityStar = !state.opts.profanityStar;
+    saveOpts(); syncMenuLabels();
+    if (state.analysis) runAnalysis(false);
+  });
+  el.menuYoToggle.addEventListener('click', () => {
+    state.opts.yoStrict = !state.opts.yoStrict;
+    saveOpts(); syncMenuLabels();
+    if (state.analysis) runAnalysis(false);
+  });
+  el.menuOpenPresets.addEventListener('click', openPresetsModal);
+  el.btnPresets.addEventListener('click', openPresetsModal);
+
+  // File import (.txt, .md, .fb2, .docx)
+  el.fileInput.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    el.menuPopover.classList.remove('open');
+    if (!file) return;
+    try {
+      const lower = file.name.toLowerCase();
+      let extracted = '';
+      if (lower.endsWith('.docx')) {
+        extracted = await extractDocxText(await file.arrayBuffer());
+      } else if (lower.endsWith('.fb2')) {
+        extracted = parseFb2Xml(await file.text());
+      } else {
+        extracted = await file.text();
+      }
+      el.sourceText.value = extracted;
+      state.ignoredKeys.clear(); state.deepAiIssues = []; state.deepAiVerdict = null;
+      updateLiveCounter(); runAnalysis(true);
+      showToast(`Открыт файл: ${file.name}`);
+    } catch (err) {
+      showToast('Ошибка открытия файла: ' + err.message);
+    }
+    e.target.value = '';
+  });
+
+  el.menuCopy.addEventListener('click', () => {
+    el.menuPopover.classList.remove('open');
+    const txt = el.sourceText.value;
+    if (!txt) { showToast('Нечего копировать'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => showToast('Текст скопирован')).catch(() => fallbackCopy(txt));
+    } else fallbackCopy(txt);
+  });
+  function fallbackCopy(t) {
+    const a = document.createElement('textarea'); a.value = t; a.style.position = 'fixed'; a.style.opacity = '0';
+    document.body.appendChild(a); a.select(); try { document.execCommand('copy'); showToast('Текст скопирован'); } catch (e) {} document.body.removeChild(a);
+  }
+
+  el.menuDownload.addEventListener('click', () => {
+    el.menuPopover.classList.remove('open');
+    if (!el.sourceText.value) { showToast('Текст пуст'); return; }
+    const b = new Blob([el.sourceText.value], { type: 'text/plain;charset=utf-8' });
+    const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = 'kamerton_checked.txt'; a.click(); URL.revokeObjectURL(u);
+    showToast('Файл сохранён');
+  });
+
+  el.btnClearEditor.addEventListener('click', () => {
+    if (el.sourceText.value.trim() && !confirm('Очистить текст?')) return;
+    el.sourceText.value = ''; state.text = ''; state.analysis = null; state.selectedIssueId = null;
+    state.ignoredKeys.clear(); state.deepAiIssues = []; state.deepAiVerdict = null;
+    try { localStorage.removeItem(K_DRAFT); } catch (e) {}
+    updateLiveCounter(); renderDashboard(); setTab('editor');
+  });
+
+  // Theme
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    el.iconSun.classList.toggle('hidden', t !== 'dark');
+    el.iconMoon.classList.toggle('hidden', t === 'dark');
+    try { localStorage.setItem(K_THEME, t); } catch (e) {}
+    if (state.analysis) requestAnimationFrame(renderRhythmChart);
+  }
+  el.btnTheme.addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
+
+  // Filters, paper, issue list, rhythm chart, bottom sheet
+  el.categoryPills.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cat]'); if (!b) return;
+    const k = b.dataset.cat;
+    if (state.activeCategories.has(k)) state.activeCategories.delete(k); else state.activeCategories.add(k);
+    renderDashboard(); renderChapterPaper(); renderIssueList();
+  });
+  el.severityPills.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sev]'); if (!b) return;
+    state.activeSeverity = b.dataset.sev;
+    renderDashboard(); renderChapterPaper(); renderIssueList();
+  });
+  el.chkGroupIssues.addEventListener('change', () => { state.groupIssues = el.chkGroupIssues.checked; renderIssueList(); });
+  el.chapterPaper.addEventListener('click', (e) => { const t = e.target.closest('[data-issue-id]'); if (t) selectIssue(t.dataset.issueId, false, true); });
+  el.issueList.addEventListener('click', (e) => { const t = e.target.closest('[data-issue-id]'); if (t) selectIssue(t.dataset.issueId, true, true); });
+
+  el.rhythmChart.addEventListener('click', (e) => {
+    if (!state.analysis || !state.analysis.stats.sentenceMeta.length) return;
+    const r = el.rhythmChart.getBoundingClientRect();
+    const idx = Math.floor(Math.min(0.999, Math.max(0, (e.clientX - r.left) / r.width)) * state.analysis.stats.sentenceMeta.length);
+    const s = state.analysis.stats.sentenceMeta[idx];
+    if (!s) return;
+    el.rhythmPicked.classList.remove('hidden');
+    el.rhythmPicked.innerHTML = `<b>Абз. ${s.paraDisplayNum} · ${s.wordCount} сл.:</b> ${escapeHtml(s.text.slice(0, 140))}${s.text.length > 140 ? '…' : ''}`;
+  });
+
+  el.sheetBackdrop.addEventListener('click', closeBottomSheet);
+  el.btnSheetClose.addEventListener('click', closeBottomSheet);
+  el.btnSheetPrev.addEventListener('click', () => stepIssue(-1));
+  el.btnSheetNext.addEventListener('click', () => stepIssue(1));
+
+  // Presets modal events
+  el.btnClosePresets.addEventListener('click', closePresetsModal);
+  el.btnCancelPresets.addEventListener('click', closePresetsModal);
+  el.presetsModal.addEventListener('click', (e) => { if (e.target === el.presetsModal) closePresetsModal(); });
+  el.presetGrid.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-pid]'); if (!card) return;
+    state.activePresetId = card.dataset.pid;
+    const pr = getPreset();
+    if (pr.recommendedMode && MODES[pr.recommendedMode]) {
+      state.modeId = pr.recommendedMode;
+      el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
+    }
+    saveOpts(); syncMenuLabels(); renderPresetsModal();
+    if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
+  });
+  el.chkShowPersonal.addEventListener('change', () => {
+    state.showPersonalPresets = el.chkShowPersonal.checked;
+    if (!state.showPersonalPresets && getPreset().personal) state.activePresetId = 'none';
+    saveOpts(); syncMenuLabels(); renderPresetsModal();
+    if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
+  });
+  el.btnNewPreset.addEventListener('click', () => {
+    el.presetJsonArea.value = JSON.stringify({
+      id: 'custom-' + Date.now().toString().slice(-4),
+      name: 'Мой новый глоссарий',
+      subtitle: 'Пользовательский пресет',
+      personal: false,
+      style_hint: 'Описание стиля книги для ИИ',
+      whitelist_names: ['Имя1', 'Имя2'],
+      glossary_forbidden: [{ find: 'Неверно', suggest: 'Правильно', level: 'error', replace: 'Правильно' }],
+      narration_only_forbidden: [],
+      dialogue_notes: [],
+      donor_code_overuse: { max_per_chapter: 2, words: [] }
+    }, null, 2);
+  });
+  el.btnSavePreset.addEventListener('click', () => {
+    try {
+      const parsed = JSON.parse(el.presetJsonArea.value);
+      if (!parsed.id || !parsed.name) throw new Error('Обязательны поля "id" и "name".');
+      const idx = state.presets.findIndex(p => p.id === parsed.id);
+      if (idx >= 0) state.presets[idx] = parsed; else state.presets.push(parsed);
+      state.activePresetId = parsed.id;
+      try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
+      saveOpts(); syncMenuLabels(); closePresetsModal();
+      if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
+      showToast(`Пресет «${parsed.name}» сохранён`);
+    } catch (err) {
+      el.presetJsonErr.textContent = 'Ошибка JSON: ' + err.message;
+      el.presetJsonErr.classList.remove('hidden');
+    }
+  });
+  el.btnExportPreset.addEventListener('click', () => {
+    const b = new Blob([el.presetJsonArea.value], { type: 'application/json;charset=utf-8' });
+    const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = `${getPreset().id}.json`; a.click(); URL.revokeObjectURL(u);
+  });
+  el.importPresetInput.addEventListener('change', (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    f.text().then(t => { el.presetJsonArea.value = t; el.presetJsonErr.classList.add('hidden'); });
+    e.target.value = '';
+  });
+  el.btnResetPresets.addEventListener('click', () => {
+    state.presets = JSON.parse(JSON.stringify(DEFAULT_PRESETS));
+    state.activePresetId = 'none';
+    try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
+    saveOpts(); syncMenuLabels(); renderPresetsModal();
+    showToast('Базовые пресеты восстановлены');
+  });
+
+  // API Modal events
+  el.btnApiModal.addEventListener('click', openApiModal);
+  el.btnCloseApi.addEventListener('click', closeApiModal);
+  el.btnCancelApi.addEventListener('click', closeApiModal);
+  el.apiModal.addEventListener('click', (e) => { if (e.target === el.apiModal) closeApiModal(); });
+  el.apiProviderSelect.addEventListener('change', () => {
+    fillModelSuggestions();
+    const first = (PROVIDER_MODELS[el.apiProviderSelect.value] || [])[0];
+    if (first) el.apiModelInput.value = first;
+  });
+  el.btnSaveApi.addEventListener('click', () => {
+    state.api = {
+      provider: el.apiProviderSelect.value,
+      model: el.apiModelInput.value.trim() || 'gemini-3.5-flash-lite',
+      key: el.apiKeyInput.value.trim(),
+      style: el.apiStyleInput.value.trim()
+    };
+    try { localStorage.setItem(K_API, JSON.stringify(state.api)); } catch (e) {}
+    syncMenuLabels(); closeApiModal();
+    showToast(state.api.key ? 'API подключён' : 'Настройки сохранены');
+  });
+  el.btnClearApi.addEventListener('click', () => {
+    el.apiKeyInput.value = ''; state.api.key = '';
+    try { localStorage.setItem(K_API, JSON.stringify(state.api)); } catch (e) {}
+    syncMenuLabels(); el.apiTestStatus.textContent = 'Ключ удалён.';
+  });
+  el.btnTestApi.addEventListener('click', async () => {
+    const testCfg = {
+      provider: el.apiProviderSelect.value,
+      model: el.apiModelInput.value.trim(),
+      key: el.apiKeyInput.value.trim(),
+      style: ''
+    };
+    el.apiTestStatus.textContent = 'Проверяю связь...';
+    try {
+      const res = await K.AI.testConnection(testCfg);
+      el.apiTestStatus.innerHTML = `<span style="color:var(--ok-text);">Успешно: ${escapeHtml(res.msg || 'ОК')} (${escapeHtml(testCfg.model)})</span>`;
+    } catch (err) {
+      el.apiTestStatus.innerHTML = `<span style="color:var(--err-text);">Ошибка: ${escapeHtml(err.message)}</span>`;
+    }
+  });
+
+  // Wake-up redraw on mobile tab switch
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      document.body.style.transform = 'translateZ(0)';
+      requestAnimationFrame(() => { document.body.style.transform = ''; if (state.analysis && state.activeTab === 'xray') renderRhythmChart(); });
+    }
+  });
+  window.addEventListener('resize', () => { if (state.analysis && state.activeTab === 'xray') renderRhythmChart(); });
+
+  /* ==========================================================================
+     10. INIT
+     ========================================================================== */
+  try {
+    const sp = localStorage.getItem(K_PRESETS);
+    state.presets = (sp && JSON.parse(sp).length) ? JSON.parse(sp) : JSON.parse(JSON.stringify(DEFAULT_PRESETS));
+    const ap = localStorage.getItem(K_ACTIVE_PRESET);
+    if (ap && state.presets.some(p => p.id === ap)) state.activePresetId = ap;
+    const sh = localStorage.getItem(K_SHOW_PERSONAL);
+    if (sh !== null) state.showPersonalPresets = sh === '1';
+    const sm = localStorage.getItem(K_MODE);
+    if (sm && MODES[sm]) state.modeId = sm;
+    const so = localStorage.getItem(K_OPTS);
+    if (so) state.opts = { ...state.opts, ...JSON.parse(so) };
+    const sa = localStorage.getItem(K_API);
+    if (sa) state.api = { ...state.api, ...JSON.parse(sa) };
+    applyTheme(localStorage.getItem(K_THEME) || 'dark');
+    const sd = localStorage.getItem(K_DRAFT);
+    if (sd) el.sourceText.value = sd;
+  } catch (e) {
+    state.presets = JSON.parse(JSON.stringify(DEFAULT_PRESETS));
+    applyTheme('dark');
+  }
+
+  el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
+  syncMenuLabels();
+  updateLiveCounter();
+
+})(window.Kamerton = window.Kamerton || {});

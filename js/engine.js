@@ -1,0 +1,778 @@
+/* ==========================================================================
+   КАМЕРТОН — ЛОКАЛЬНЫЙ ДВИЖОК АНАЛИЗА, СЛОЙ 1 (js/engine.js)
+   Стеммер, парсеры .fb2/.docx, разбивка на реплики/предложения и analyzeText.
+   ========================================================================== */
+(function (K) {
+  'use strict';
+
+  const {
+    YO_HARD_MAP,
+    YO_ADJ_PATTERNS,
+    YO_HOMONYMS,
+    PHYSICAL_HEAT_RE,
+    STOP_WORDS,
+    GERUND_RE,
+    AI_CLICHES,
+    PSYCHO_GLOSS_RE,
+    KANCELYARIT,
+    PULP_CLICHES,
+    ANACHRONISMS_RE,
+    DRAMATIC_TAGS_RE,
+    AI_LIT_RE,
+    GRAY_NOISE_RE,
+    SPATIAL_RE,
+    SENSORY_RE,
+    WARMTH_RE,
+    HOT_RE,
+    RESTLESS_RE,
+    ACTION_CALQUES,
+    EXCESS_POSS_RE,
+    DEMO_RE,
+    EPITHET_RE,
+    FINE_RE,
+    IMPERIAL_RE,
+    PARTICIPLE_RE
+  } = K.Dict;
+
+  /* ==========================================================================
+     3. STEMMER, UTILITIES, PURE-JS DOCX & FB2 IMPORTER
+     ========================================================================== */
+  function stemRu(word) {
+    let w = word.toLowerCase().replace(/ё/g, 'е');
+    if (w.length < 4) return w;
+    const rvMatch = w.match(/^(.*?[аеиоуыэюя])(.*)$/);
+    if (!rvMatch) return w;
+    const start = rvMatch[1];
+    let rv = rvMatch[2];
+    if (!rv) return w;
+    const rep = (s, r) => { const n = s.replace(r, ''); return [n, n !== s]; };
+    let ch = false;
+    [rv, ch] = rep(rv, /(ивши|ившись|ывши|ывшись|(?<=[ая])(вши|вшись|в))$/);
+    if (!ch) {
+      [rv] = rep(rv, /(с[яь])$/);
+      let adj = false;
+      [rv, adj] = rep(rv, /(ее|ие|ые|ое|ими|ыми|ей|ий|ый|ой|ем|им|ым|ом|его|ого|ему|ому|их|ых|ую|юю|ая|яя|ою|ею)$/);
+      if (adj) [rv] = rep(rv, /(ивш|ывш|ующ|(?<=[ая])(ем|нн|вш|ющ|щ))$/);
+      else {
+        let vb = false;
+        [rv, vb] = rep(rv, /(ила|ыла|ена|ейте|уйте|ите|или|ыли|ей|уй|ил|ыл|им|ым|ен|ило|ыло|ено|ят|ует|уют|ит|ыт|ены|ить|ыть|ишь|ую|ю|(?<=[ая])(ла|на|ете|йте|ли|й|л|ем|н|ло|но|ет|ют|ны|ть|ешь|нно))$/);
+        if (!vb) [rv] = rep(rv, /(а|ев|ов|ие|ье|е|иями|ями|ами|еи|ии|и|ией|ей|ой|ий|й|иям|ям|ием|ем|ам|ом|о|у|ах|иях|ях|ы|ь|ию|ью|ю|ия|ья|я)$/);
+      }
+    }
+    return start + rv.replace(/и$/, '').replace(/(ейш|ейше)$/, '').replace(/нн$/, 'н').replace(/ь$/, '');
+  }
+
+  const CYR_RE = /[а-яёА-ЯЁ*]/;
+  const isWordChar = (c) => (c ? CYR_RE.test(c) : false);
+  const escapeHtml = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  function preserveCase(orig, repl) {
+    if (!orig || !repl) return repl;
+    if (orig === orig.toUpperCase() && orig.length > 1) return repl.toUpperCase();
+    if (orig[0] === orig[0].toUpperCase()) return repl[0].toUpperCase() + repl.slice(1);
+    return repl;
+  }
+
+  function findBounded(text, regex) {
+    const res = [];
+    const re = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : regex.flags + 'g');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const start = m.index, end = start + m[0].length;
+      if (!isWordChar(start > 0 ? text[start - 1] : '') && !isWordChar(end < text.length ? text[end] : '')) {
+        res.push({ start, end, text: m[0], match: m });
+      }
+      if (m.index === re.lastIndex) re.lastIndex++;
+    }
+    return res;
+  }
+
+  // Pure-JS FB2 parser
+  function parseFb2Xml(xmlText) {
+    const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+    const bodies = doc.querySelectorAll('body');
+    if (!bodies.length) return xmlText;
+    const lines = [];
+    const walkBody = (body) => {
+      body.querySelectorAll('title, subtitle, p, empty-line').forEach(node => {
+        const tag = node.tagName.toLowerCase();
+        if (tag === 'empty-line') { lines.push(''); return; }
+        if (tag === 'p' && node.parentElement && node.parentElement.tagName.toLowerCase() === 'title') return;
+        const txt = node.textContent.replace(/\s+/g, ' ').trim();
+        if (!txt) return;
+        if (tag === 'title') lines.push(`**${txt}**`);
+        else lines.push(txt);
+      });
+    };
+    walkBody(bodies[0]);
+    if (bodies.length > 1 && bodies[1].getAttribute('name') === 'notes') {
+      lines.push('---');
+      walkBody(bodies[1]);
+    }
+    return lines.join('\n\n').replace(/\n{3,}/g, '\n\n');
+  }
+
+  // Pure-JS DOCX extractor (uses browser native DecompressionStream — zero external libs!)
+  async function extractDocxText(arrayBuffer) {
+    const view = new DataView(arrayBuffer);
+    const bytes = new Uint8Array(arrayBuffer);
+    // Locate End of Central Directory (0x06054b50)
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65558); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd === -1) throw new Error('Файл не похож на корректный .docx');
+    const cdOffset = view.getUint32(eocd + 16, true);
+    const cdCount = view.getUint16(eocd + 10, true);
+    const dec = new TextDecoder('utf-8');
+    let ptr = cdOffset;
+    let docXmlBytes = null;
+
+    for (let i = 0; i < cdCount; i++) {
+      if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const compMethod = view.getUint16(ptr + 10, true);
+      const compSize = view.getUint32(ptr + 20, true);
+      const nameLen = view.getUint16(ptr + 28, true);
+      const extraLen = view.getUint16(ptr + 30, true);
+      const commentLen = view.getUint16(ptr + 32, true);
+      const localOffset = view.getUint32(ptr + 42, true);
+      const name = dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+      ptr += 46 + nameLen + extraLen + commentLen;
+
+      if (name === 'word/document.xml') {
+        const lNameLen = view.getUint16(localOffset + 26, true);
+        const lExtraLen = view.getUint16(localOffset + 28, true);
+        const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+        const compressed = bytes.subarray(dataStart, dataStart + compSize);
+        if (compMethod === 0) {
+          docXmlBytes = compressed;
+        } else if (compMethod === 8 && typeof DecompressionStream !== 'undefined') {
+          const ds = new DecompressionStream('deflate-raw');
+          const writer = ds.writable.getWriter();
+          writer.write(compressed);
+          writer.close();
+          docXmlBytes = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+        } else {
+          throw new Error('Ваш браузер не поддерживает распаковку этого .docx — сохраните файл как .txt');
+        }
+        break;
+      }
+    }
+    if (!docXmlBytes) throw new Error('Внутри .docx не найден текст (word/document.xml)');
+    const xmlStr = dec.decode(docXmlBytes);
+    const xmlDoc = new DOMParser().parseFromString(xmlStr, 'application/xml');
+    const paras = [];
+    const pNodes = xmlDoc.getElementsByTagNameNS('*', 'p');
+    for (let i = 0; i < pNodes.length; i++) {
+      const tNodes = pNodes[i].getElementsByTagNameNS('*', 't');
+      let line = '';
+      for (let j = 0; j < tNodes.length; j++) line += tNodes[j].textContent || '';
+      paras.push(line);
+    }
+    return paras.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /* ==========================================================================
+     4. SPAN PARSER & SENTENCE SPLITTER
+     ========================================================================== */
+  function parseParagraphSpans(paraText) {
+    const trimmed = paraText.trimStart();
+    const spans = [];
+    if (/^[—–-]\s+/.test(trimmed)) {
+      const sepRe = /([,.!?…])\s+[—–-]\s+/g;
+      let lastIdx = 0, isDlg = true, m;
+      while ((m = sepRe.exec(paraText)) !== null) {
+        const segEnd = m.index + m[1].length;
+        spans.push({ start: lastIdx, end: segEnd, type: isDlg ? 'dialogue' : 'narration' });
+        lastIdx = m.index + m[0].length;
+        isDlg = !isDlg;
+      }
+      if (lastIdx < paraText.length) spans.push({ start: lastIdx, end: paraText.length, type: isDlg ? 'dialogue' : 'narration' });
+      return spans;
+    }
+    const qRe = /«[^»]+»/g;
+    let lastIdx = 0, qm;
+    while ((qm = qRe.exec(paraText)) !== null) {
+      if (qm.index > lastIdx) spans.push({ start: lastIdx, end: qm.index, type: 'narration' });
+      spans.push({ start: qm.index, end: qm.index + qm[0].length, type: 'dialogue' });
+      lastIdx = qm.index + qm[0].length;
+    }
+    if (lastIdx < paraText.length) spans.push({ start: lastIdx, end: paraText.length, type: 'narration' });
+    return spans.length ? spans : [{ start: 0, end: paraText.length, type: 'narration' }];
+  }
+
+  function getSpanTypeAt(spans, offset) {
+    for (const sp of spans) if (offset >= sp.start && offset < sp.end) return sp.type;
+    return 'narration';
+  }
+
+  function splitSentences(text) {
+    const masked = text
+      .replace(/(\d)\.(\d)/g, '$1_$2')
+      .replace(/(прим|гл|стр|ориг|досл|рис|ср|см|др|пр|т\.?\s*д|т\.?\s*п|т\.?\s*е|и\s+т\.?\s*д)\./gi, m => m.slice(0, -1) + '_');
+    const sents = [];
+    const re = /[^.!?…]+(?:[.!?…]+|$)/g;
+    let m;
+    while ((m = re.exec(masked)) !== null) {
+      const raw = text.slice(m.index, m.index + m[0].length);
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const words = trimmed.match(/[а-яёА-ЯЁ*]+(?:-[а-яёА-ЯЁ*]+)*/g) || [];
+      if (!words.length) continue;
+      const start = m.index + (raw.length - raw.trimStart().length);
+      sents.push({ text: trimmed, start, end: start + trimmed.length, words, wordCount: words.length, firstWord: words[0].toLowerCase() });
+    }
+    return sents;
+  }
+
+  function checkYoHard(raw) {
+    const l = raw.toLowerCase();
+    if (YO_HARD_MAP[l]) return preserveCase(raw, YO_HARD_MAP[l]);
+    for (const p of YO_ADJ_PATTERNS) {
+      const m = l.match(p.re);
+      if (m) return preserveCase(raw, p.repl + m[2]);
+    }
+    return null;
+  }
+
+  /* ==========================================================================
+     5. LAYER 1 ANALYSIS ENGINE (COMMERCIAL MODES + 5 NEW PROSE CHECKS)
+     ========================================================================== */
+  function analyzeText(fullText, modeCfg, preset, opts, ignoredKeys, deepAiIssues) {
+    const issues = [];
+    let seq = 1;
+
+    const rawLines = fullText.split('\n');
+    const paragraphs = [];
+    let cursor = 0, footerSepIdx = -1;
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const start = cursor, end = cursor + line.length;
+      cursor = end + 1;
+      const trimmed = line.trim();
+      const isSceneBreak = /^(\*{3,}|(?:\*\s+){2,}\*|•(?:\s*•){2,}|·(?:\s*·){2,})$/.test(trimmed);
+      const isFooterSep = /^---+$/.test(trimmed);
+      if (isFooterSep) footerSepIdx = i;
+      paragraphs.push({
+        index: i, displayNum: 0, text: line, start, end,
+        isEmpty: trimmed.length === 0, isSceneBreak, isFooterSep,
+        isFooter: false, isInlineFootnote: false, isAuthorNote: false, isChapterHeader: false,
+        sceneId: 0, spans: []
+      });
+    }
+
+    let currentScene = 0, inAuthorNote = false, visibleNum = 0;
+    for (let i = 0; i < paragraphs.length; i++) {
+      const p = paragraphs[i];
+      const tr = p.text.trim();
+      if (p.isEmpty) continue;
+      p.displayNum = ++visibleNum;
+      if (footerSepIdx !== -1 && i > footerSepIdx) { p.isFooter = true; inAuthorNote = false; continue; }
+      if (p.isFooterSep) { inAuthorNote = false; continue; }
+      if (p.isSceneBreak) { currentScene++; inAuthorNote = false; continue; }
+      // Support both [1] and {1} footnote definitions!
+      if (/^(?:\[\d+\]|\{\d+\})\s+\S/.test(tr)) { p.isInlineFootnote = true; continue; }
+      if (/^[*_]*\s*(прим\.?\s*автора|примечани[ея]\s*автора|от\s*автора|прим\.?\s*переводчика)/i.test(tr)) {
+        p.isAuthorNote = true; inAuthorNote = true; continue;
+      }
+      if (inAuthorNote) { p.isAuthorNote = true; continue; }
+      if (/^[*_#]*\s*(глава|часть|пролог|эпилог)\b/i.test(tr) && tr.length < 100) p.isChapterHeader = true;
+      p.sceneId = currentScene;
+      p.spans = parseParagraphSpans(p.text);
+    }
+
+    const addIssue = (obj) => {
+      const p = paragraphs[obj.paraIdx];
+      const snippet = (p ? p.text : '').replace(/\s+/g, ' ').trim().slice(0, 40).toLowerCase();
+      const key = `${obj.category}|${(obj.text || '').toLowerCase()}|${snippet}`;
+      if (ignoredKeys && ignoredKeys.has(key)) return;
+      issues.push({ id: 'i_' + (seq++), key, paraDisplayNum: p ? p.displayNum : (obj.paraIdx + 1), ...obj });
+    };
+
+    const bodyParas = paragraphs.filter(p => !p.isEmpty && !p.isSceneBreak && !p.isFooterSep && !p.isFooter && !p.isInlineFootnote && !p.isAuthorNote);
+    const footnoteParas = paragraphs.filter(p => (p.isFooter || p.isInlineFootnote) && !p.isEmpty);
+
+    let totalWords = 0;
+    const allSentenceMeta = [];
+    const whitelistStems = new Set((preset.whitelist_names || []).map(n => stemRu(n)));
+
+    const bodyFootnotes = new Map();
+    const definedFootnotes = new Map();
+    let inlineFnCount = 0;
+
+    for (const p of footnoteParas) {
+      const m = p.text.trim().match(/^(?:\[(\d+)\]|\{(\d+)\})/);
+      if (m) {
+        const num = m[1] || m[2];
+        if (p.isInlineFootnote) inlineFnCount++;
+        if (!definedFootnotes.has(num)) definedFootnotes.set(num, { count: 1 });
+        else definedFootnotes.get(num).count++;
+      }
+    }
+
+
+    const grayNoiseHist = [], sceneWarmth = new Map(), dashPunchlines = [], donorCounts = new Map(), stemWin = new Map(), litHits = [], dramaticTagHist = [];
+    let prevSentStems = new Map();
+
+    for (let bIdx = 0; bIdx < bodyParas.length; bIdx++) {
+      const p = bodyParas[bIdx];
+      const text = p.text, base = p.start;
+      const wordsInPara = text.match(/[а-яёА-ЯЁ*]+(?:-[а-яёА-ЯЁ*]+)*/g) || [];
+      totalWords += wordsInPara.length;
+      const isDlgPara = /^\s*[—–-]\s+/.test(text);
+
+      // Footnote refs ([1] and {1})
+      const fnRe = /(?:\[(\d+)\]|\{(\d+)\})/g;
+      let fnm;
+      while ((fnm = fnRe.exec(text)) !== null) {
+        const num = fnm[1] || fnm[2];
+        if (!bodyFootnotes.has(num)) bodyFootnotes.set(num, []);
+        bodyFootnotes.get(num).push({ start: base + fnm.index, end: base + fnm.index + fnm[0].length, paraIdx: p.index, raw: fnm[0] });
+      }
+
+      if (p.isChapterHeader) continue;
+
+      // 1. AI Clichés & Psycho-Gloss
+      for (const r of AI_CLICHES) {
+        for (const h of findBounded(text, r.re)) {
+          addIssue({ category: 'ai', severity: r.sev, shortTitle: r.title, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.reason, suggest: r.suggest });
+        }
+      }
+      for (const h of findBounded(text, PSYCHO_GLOSS_RE)) {
+        addIssue({ category: 'ai', severity: 'error', shortTitle: 'Психо-глянец / HR-термин', start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Поп-психология и HR-лексика выдают шаблонный текст.', suggest: 'Замените на живую, образную речь.' });
+      }
+      for (const h of findBounded(text, AI_LIT_RE)) litHits.push({ start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text });
+
+      // 2. NEW Writer Style Checks (Канцелярит, Бульварщина, Анахронизмы, Причастия)
+      if (modeCfg.enableKancelyarit) {
+        for (const r of KANCELYARIT) {
+          for (const h of findBounded(text, r.re)) {
+            if (getSpanTypeAt(p.spans, h.start) !== 'narration' && modeCfg.id !== 'article') continue;
+            addIssue({ category: 'style', severity: 'warn', shortTitle: r.title, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.reason, suggest: r.suggest || 'Замените на сильный глагол.', chips: r.chips || [], canDelete: !!r.canDelete });
+          }
+        }
+      }
+      if (modeCfg.enablePulp) {
+        for (const r of PULP_CLICHES) {
+          for (const h of findBounded(text, r.re)) {
+            addIssue({ category: 'style', severity: 'warn', shortTitle: r.title, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.reason, suggest: r.suggest });
+          }
+        }
+      }
+      if (modeCfg.enableAnachronisms) {
+        for (const h of findBounded(text, ANACHRONISMS_RE)) {
+          addIssue({ category: 'style', severity: 'error', shortTitle: `Анахронизм («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Современное офисное или сленговое слово ломает атмосферу фэнтези/исторички.', suggest: 'Подберите вневременной синоним.' });
+        }
+      }
+      if (modeCfg.enableDialogueAttr && isDlgPara) {
+        for (const h of findBounded(text, DRAMATIC_TAGS_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) === 'narration') {
+            dramaticTagHist.push({ bIdx, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text });
+          }
+        }
+      }
+
+      // 3. Rhythm, Tense-shift & Tautologies
+      const sents = splitSentences(text);
+      let gerundStreak = 0, recipeStreak = 1, telegraphStreak = 0, anaphoraStreak = 1, multiGerundAdded = false;
+      let pastVerbs = 0, presVerbs = 0;
+
+      for (let sIdx = 0; sIdx < sents.length; sIdx++) {
+        const s = sents[sIdx];
+        allSentenceMeta.push({ wordCount: s.wordCount, text: s.text, paraDisplayNum: p.displayNum, paraIdx: p.index });
+
+        const gHits = findBounded(s.text, GERUND_RE);
+        if (gHits.length >= 2 && !multiGerundAdded) {
+          multiGerundAdded = true;
+          addIssue({
+            category: 'rhythm', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length,
+            badge: `Деепричастия (${gHits.length})`, shortTitle: `Перегруз деепричастий (${gHits.length} в фразе)`,
+            text: s.text, reason: `В одной фразе ${gHits.length} деепричастия: ${gHits.map(x => '«' + x.text + '»').join(', ')}.`, suggest: 'Разгрузите предложение.'
+          });
+        }
+        gerundStreak = gHits.length >= 1 ? gerundStreak + 1 : 0;
+        if (gerundStreak === 3) {
+          addIssue({ category: 'rhythm', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: 'Спам деепричастий', shortTitle: '3+ фразы подряд с деепричастиями', text: 'Спам деепричастий', reason: 'Три фразы подряд с деепричастиями — частая побочка правки ИИ.', suggest: 'Чередуйте синтаксис.' });
+        }
+
+        // NEW WRITER CHECK 5: Participle overload (>= 3 heavy participles in one sentence)
+        const partHits = findBounded(s.text, PARTICIPLE_RE);
+        if (partHits.length >= 3) {
+          addIssue({ category: 'style', severity: 'info', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: `Причастия (${partHits.length})`, shortTitle: `Тяжёлые причастия (${partHits.length} в фразе)`, text: s.text, reason: `Фраза перегружена причастиями (${partHits.map(x => x.text).join(', ')}).`, suggest: 'Замените часть причастий живыми глаголами.' });
+        }
+
+        telegraphStreak = s.wordCount <= 4 ? telegraphStreak + 1 : 0;
+        if (telegraphStreak === 4) {
+          addIssue({ category: 'rhythm', severity: 'info', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: 'Рубленый ритм', shortTitle: 'Рубленый ритм (4+ коротких фразы)', text: '4+ коротких фразы подряд', reason: 'В экшене — норма, в спокойной сцене лучше объединить.', suggest: 'Проверьте уместность темпа.' });
+        }
+
+        if (sIdx > 0) {
+          const prev = sents[sIdx - 1];
+          const diff = Math.abs(s.wordCount - prev.wordCount);
+          if (s.wordCount >= 6 && prev.wordCount >= 6 && diff <= 2 && diff / Math.max(s.wordCount, prev.wordCount) <= 0.16) recipeStreak++;
+          else recipeStreak = 1;
+          if (recipeStreak === 4) {
+            addIssue({ category: 'rhythm', severity: 'info', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: 'Ровный ритм', shortTitle: 'Монотонный ритм (4+ равных фразы)', text: '4+ предложения почти одинаковой длины', reason: 'Слишком ровная длина фраз подряд.', suggest: 'Добавьте контраста длине предложений.' });
+          }
+          anaphoraStreak = (s.firstWord === prev.firstWord && s.firstWord.length > 0) ? anaphoraStreak + 1 : 1;
+          if (anaphoraStreak === 3) {
+            addIssue({ category: 'rhythm', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: `Анафора («${s.firstWord}»)`, shortTitle: `Анафора («${s.firstWord}» 3×)`, text: `3+ фразы подряд с «${s.firstWord}»`, reason: 'Одинаковое начало фраз подряд.', suggest: 'Перестройте начало одной из фраз.' });
+          }
+        }
+
+        // Tense shift detection (only in narration spans!)
+        if (modeCfg.enableTenseShift && !isDlgPara) {
+          const narrPart = p.spans.filter(sp => sp.type === 'narration').map(sp => text.slice(sp.start, sp.end)).join(' ');
+          if (sIdx === 0 && narrPart.length > 40) {
+            pastVerbs = (narrPart.match(/\b[а-яё]{3,}(?:ал|ял|ил|ел|ул|ол|ла|ли|лся|лась|лись)\b/gi) || []).length;
+            presVerbs = (narrPart.match(/\b[а-яё]{3,}(?:ает|яет|иет|ует|ет|ит|ут|ют|ится|ется|аются|ются)\b/gi) || []).length;
+            if (pastVerbs >= 2 && presVerbs >= 2) {
+              addIssue({ category: 'rhythm', severity: 'info', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: 'Скачок времени?', shortTitle: 'Возможный скачок времени (прош./наст.)', text: 'Смешение глаголов прошедшего и настоящего времени', reason: 'В одном авторском абзаце встретились глаголы и прошедшего, и настоящего времени.', suggest: 'Проверьте, нет ли случайного перескока времени.' });
+            }
+          }
+        }
+
+        // Tautology Radar
+        const currStems = new Map();
+        const swRe = /[а-яёА-ЯЁ*]{4,}/g;
+        let wm;
+        while ((wm = swRe.exec(s.text)) !== null) {
+          const rw = wm[0], lw = rw.toLowerCase();
+          if (STOP_WORDS.has(lw)) continue;
+          const st = stemRu(lw);
+          if (st.length < 3 || whitelistStems.has(st)) continue;
+          const aS = base + s.start + wm.index, aE = aS + rw.length;
+          if (prevSentStems.has(st) && !currStems.has(st)) {
+            const ph = prevSentStems.get(st);
+            addIssue({ category: 'tautology', severity: 'warn', shortTitle: `Ближний повтор («${ph.word}» → «${rw}»)`, start: aS, end: aE, paraIdx: p.index, text: rw, reason: `Повтор однокоренного слова в соседних фразах: «${ph.word}» и «${rw}».`, suggest: 'Замените синонимом или перестройте фразу.' });
+          }
+          if (!currStems.has(st)) currStems.set(st, { word: rw });
+          if (!stemWin.has(st)) stemWin.set(st, []);
+          stemWin.get(st).push({ paraIdx: p.index, bIdx, start: aS, end: aE, word: rw });
+        }
+        prevSentStems = currStems;
+      }
+
+      if (!isDlgPara) {
+        const pm = text.match(/\s[—–]\s+([а-яёА-ЯЁ*]+(?:\s+[а-яёА-ЯЁ*]+){0,4}[.!?…])\s*$/);
+        if (pm) dashPunchlines.push({ start: base + pm.index, end: base + text.length, paraIdx: p.index, text: pm[0].trim() });
+      }
+
+      if (preset.donor_code_overuse && Array.isArray(preset.donor_code_overuse.words)) {
+        for (const dw of preset.donor_code_overuse.words) {
+          if (!dw) continue;
+          for (const h of findBounded(text, new RegExp(escapeRegex(dw) + '[а-яё*]*', 'gi'))) {
+            if (!donorCounts.has(dw)) donorCounts.set(dw, []);
+            donorCounts.get(dw).push({ start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text });
+          }
+        }
+      }
+
+      // 4. Noise, Filters, Restless Body
+      for (const h of findBounded(text, GRAY_NOISE_RE)) {
+        if (getSpanTypeAt(p.spans, h.start) !== 'narration' && modeCfg.id !== 'article') continue;
+        grayNoiseHist.push({ bIdx, paraIdx: p.index, start: base + h.start, end: base + h.end, text: h.text });
+      }
+      if (modeCfg.enableRestless) {
+        for (const h of findBounded(text, SPATIAL_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          addIssue({ category: 'noise', severity: 'warn', shortTitle: `Анти-Рядом («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Пространственный костыль.', suggest: 'Переведите в осязаемую позицию тела или уберите.', canDelete: true, chips: h.text.toLowerCase() === 'рядом' ? ['вплотную','за плечом','у локтя'] : [] });
+        }
+        for (const h of findBounded(text, SENSORY_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          addIssue({ category: 'noise', severity: 'warn', shortTitle: `Глагол-фильтр («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Сенсорный посредник дистанцирует читателя.', suggest: 'Покажите объект или чувство напрямую.' });
+        }
+        for (const h of findBounded(text, WARMTH_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          if (!sceneWarmth.has(p.sceneId)) sceneWarmth.set(p.sceneId, []);
+          sceneWarmth.get(p.sceneId).push({ start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text });
+        }
+        for (const h of findBounded(text, RESTLESS_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          addIssue({ category: 'noise', severity: 'warn', shortTitle: `Беспокойное тело («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Действие-костыль (кивки, вздохи, хмурение).', suggest: 'Убедитесь, что жест не дублирует смысл реплики.' });
+        }
+      }
+
+      // 5. Calque & Dialogues (active in Translation & Fantasy modes!)
+      if (modeCfg.enableCalque) {
+        for (const h of findBounded(text, HOT_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          if (PHYSICAL_HEAT_RE.test(text.slice(Math.max(0, h.start - 25), Math.min(text.length, h.end + 25)))) continue;
+          addIssue({ category: 'calque', severity: 'warn', shortTitle: 'Калька «горячий» (hot)', start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Возможная калька с «hot» для внешности/оценки.', suggest: 'Если речь про температуру — игнорируйте; иначе замените.' });
+        }
+        for (const h of findBounded(text, /верно\?/gi)) {
+          if (getSpanTypeAt(p.spans, h.start) === 'dialogue') {
+            addIssue({ category: 'calque', severity: 'error', shortTitle: 'Калька «верно?» (right?)', start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Калька английского вопроса-хвостика.', suggest: 'Замените на живой русский вариант.', chips: ['да?','правда?','ведь так?'], canDelete: true });
+          }
+        }
+        for (const h of findBounded(text, FINE_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) === 'dialogue') {
+            const chips = modeCfg.id === 'fantasy' ? ['Пустое','Оставь','Жить буду','Я с тобой'] : ['Да забей','Ничего страшного','Жить буду','Я здесь','Договорились'];
+            addIssue({ category: 'calque', severity: 'warn', shortTitle: 'Синдром «Всё нормально»', start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Калька с Fine / Okay / Alright.', suggest: 'Переведите живую интенцию героя.', chips });
+          }
+        }
+        for (const r of ACTION_CALQUES) {
+          for (const h of findBounded(text, r.re)) {
+            addIssue({ category: 'calque', severity: 'error', shortTitle: r.title, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.reason, suggest: 'Живой русский вариант:', chips: r.chips });
+          }
+        }
+        for (const h of findBounded(text, EXCESS_POSS_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          const stripped = h.text.replace(/^\S+\s+/, '');
+          addIssue({ category: 'calque', severity: 'warn', shortTitle: `Лишнее притяжательное («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Возможная английская калька с лишним «свой/мой/его».', suggest: `Естественнее без местоимения: «${stripped}».`, replace: stripped, chips: [stripped] });
+        }
+        const dHits = findBounded(text, DEMO_RE).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
+        if (dHits.length >= 4) {
+          addIssue({ category: 'calque', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: `Указательные (${dHits.length}×)`, shortTitle: `Спам указательных (${dHits.length}×)`, text: dHits.map(x => x.text).join(', '), reason: 'Перебор «этот/такой» в одном абзаце (калька с this/that).', suggest: 'Уберите лишние.' });
+        }
+      }
+
+      // 6. Pronouns (3rd person Анти-Онканье OR 1st person Анти-Яканье!) & Epithets
+      const narrWords = p.spans.filter(sp => sp.type === 'narration').map(sp => text.slice(sp.start, sp.end)).join(' ').match(/[а-яёА-ЯЁ*]+/g) || [];
+      if (narrWords.length >= 16 && modeCfg.id !== 'article') {
+        if (opts.pov === '1st') {
+          const iProns = findBounded(text, /(я|меня|мне|мной|мною|мой|моя|моё|мое|мои)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
+          if (iProns.length >= 4 || (iProns.length >= 3 && iProns.length / narrWords.length > 0.11)) {
+            addIssue({ category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: `Яканье (${iProns.length}×)`, shortTitle: `Яканье (${iProns.length}× в абзаце)`, text: `«я/меня/мне» встречаются ${iProns.length} раз(а)`, reason: 'Перегруз местоимениями 1-го лица в авторской речи.', suggest: 'Опустите часть «я», где субъект очевиден, или объедините фразы.' });
+          }
+        } else {
+          const mP = findBounded(text, /(он|его|ему|им|нём|нем)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
+          const fP = findBounded(text, /(она|её|ее|ей|ею|ней)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
+          if (mP.length >= 4 || (mP.length >= 3 && mP.length / narrWords.length > 0.11)) {
+            addIssue({ category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: `Онканье (${mP.length}×)`, shortTitle: `Онканье (${mP.length}× в абзаце)`, text: `«он/его/ему» встречаются ${mP.length} раз(а)`, reason: 'Перегруз мужскими местоимениями в абзаце.', suggest: 'Объедините пару фраз или верните имя героя.' });
+          }
+          if (fP.length >= 4 || (fP.length >= 3 && fP.length / narrWords.length > 0.11)) {
+            addIssue({ category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length, badge: `Онаканье (${fP.length}×)`, shortTitle: `Онаканье (${fP.length}× в абзаце)`, text: `«она/её/ей» встречаются ${fP.length} раз(а)`, reason: 'Перегруз женскими местоимениями в абзаце.', suggest: 'Объедините пару фраз или верните имя героини.' });
+          }
+        }
+      }
+      if (modeCfg.enableEpithets) {
+        for (const h of findBounded(text, EPITHET_RE)) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          addIssue({ category: 'tautology', severity: 'warn', shortTitle: `Серый ярлык («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Серый ярлык / «суп из эпитетов» в авторской речи.', suggest: 'Для главных героев используйте имя или местоимение.' });
+        }
+      }
+
+      // 7. Tech & Typography
+      if (opts.yoStrict) {
+        const wRe = /[а-яёА-ЯЁ*]+/g;
+        let wsm;
+        while ((wsm = wRe.exec(text)) !== null) {
+          const raw = wsm[0];
+          const fixed = checkYoHard(raw);
+          if (fixed) {
+            addIssue({ category: 'tech', severity: 'error', shortTitle: `Буква «ё» (${raw} → ${fixed})`, start: base + wsm.index, end: base + wsm.index + raw.length, paraIdx: p.index, text: raw, reason: 'Пропущена буква «ё».', suggest: `Заменить на «${fixed}».`, replace: fixed, chips: [fixed] });
+          } else if (YO_HOMONYMS[raw.toLowerCase()]) {
+            const hom = YO_HOMONYMS[raw.toLowerCase()];
+            addIssue({ category: 'tech', severity: 'info', shortTitle: `Проверь «ё» (${raw})`, start: base + wsm.index, end: base + wsm.index + raw.length, paraIdx: p.index, text: raw, reason: hom.reason, suggest: 'Уточните по контексту.', chips: hom.chips.map(c => preserveCase(raw, c)) });
+          }
+        }
+      }
+
+      if (opts.profanityStar) {
+        const pRe = /[а-яёА-ЯЁ]+\*+[а-яёА-ЯЁ]+/g;
+        let pm;
+        while ((pm = pRe.exec(text)) !== null) {
+          if ((pm[0].match(/\*/g) || []).length > 1) {
+            addIssue({ category: 'tech', severity: 'error', shortTitle: `Звёздочки («${pm[0]}»)`, start: base + pm.index, end: base + pm.index + pm[0].length, paraIdx: p.index, text: pm[0], reason: 'Больше одной «*» в слове.', suggest: 'Заменяйте ровно одну гласную на «*».' });
+          }
+        }
+      }
+
+      const bd = text.match(/^(\s*)([-–])(\s+)/);
+      if (bd) {
+        const dS = bd[1].length;
+        addIssue({ category: 'tech', severity: 'error', shortTitle: 'Дефис вместо «—»', start: base + dS, end: base + dS + 1, paraIdx: p.index, text: bd[2], reason: 'В начале реплики нужен знак длинного тире «—».', suggest: 'Заменить на «—».', replace: '—', chips: ['—'] });
+      }
+      const biRe = /([,.!?…]\s+)([-–])(\s+)/g;
+      let idm;
+      while ((idm = biRe.exec(text)) !== null) {
+        const dS = idm.index + idm[1].length;
+        addIssue({ category: 'tech', severity: 'error', shortTitle: 'Дефис в диалоге вместо «—»', start: base + dS, end: base + dS + 1, paraIdx: p.index, text: idm[2], reason: 'Внутри диалога нужно длинное тире «—».', suggest: 'Заменить на «—».', replace: '—', chips: ['—'] });
+      }
+      const sqRe = /"[^"\n]+"/g;
+      let sqm;
+      while ((sqm = sqRe.exec(text)) !== null) {
+        const fq = `«${sqm[0].slice(1, -1)}»`;
+        addIssue({ category: 'tech', severity: 'error', shortTitle: 'Прямые кавычки', start: base + sqm.index, end: base + sqm.index + sqm[0].length, paraIdx: p.index, text: sqm[0], reason: 'Используйте русские кавычки-«ёлочки».', suggest: `Заменить на ${fq}.`, replace: fq, chips: [fq] });
+      }
+
+      if (modeCfg.id === 'translation' || modeCfg.id === 'fantasy') {
+        const latRe = /[A-Za-z]{2,}/g;
+        let lm;
+        while ((lm = latRe.exec(text)) !== null) {
+          addIssue({ category: 'tech', severity: 'warn', shortTitle: `Латиница («${lm[0]}»)`, start: base + lm.index, end: base + lm.index + lm[0].length, paraIdx: p.index, text: lm[0], reason: 'Латиница в основном тексте (не в сноске).', suggest: 'Передайте кириллицей, а оригинал вынесите в сноску.' });
+        }
+      }
+      if (modeCfg.enableImperial) {
+        for (const h of findBounded(text, IMPERIAL_RE)) {
+          addIssue({ category: 'tech', severity: 'warn', shortTitle: `Имперская мера («${h.text}»)`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: 'Имперская единица измерения.', suggest: 'Переведите в метрическую систему, если это не идиома.' });
+        }
+      }
+
+      // 8. Glossary Preset
+      for (const r of (preset.glossary_forbidden || [])) {
+        if (!r.find) continue;
+        for (const h of findBounded(text, new RegExp(escapeRegex(r.find), 'gi'))) {
+          const repl = r.replace ? preserveCase(h.text, r.replace) : undefined;
+          addIssue({ category: 'glossary', severity: r.level || 'error', shortTitle: `Глоссарий: «${h.text}»`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.suggest, suggest: r.suggest, replace: repl, chips: repl ? [repl] : [] });
+        }
+      }
+      for (const r of (preset.narration_only_forbidden || [])) {
+        if (!r.find) continue;
+        for (const h of findBounded(text, new RegExp(escapeRegex(r.find), 'gi'))) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'narration') continue;
+          const repl = r.replace ? preserveCase(h.text, r.replace) : undefined;
+          addIssue({ category: 'glossary', severity: r.level || 'error', shortTitle: `Пресет: «${h.text}»`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.suggest, suggest: r.suggest, replace: repl, chips: repl ? [repl] : [] });
+        }
+      }
+      for (const r of (preset.dialogue_notes || [])) {
+        if (!r.find) continue;
+        for (const h of findBounded(text, new RegExp(escapeRegex(r.find), 'gi'))) {
+          if (getSpanTypeAt(p.spans, h.start) !== 'dialogue') continue;
+          addIssue({ category: 'glossary', severity: r.level || 'info', shortTitle: `Обращение «${h.text}»`, start: base + h.start, end: base + h.end, paraIdx: p.index, text: h.text, reason: r.suggest, suggest: r.suggest });
+        }
+      }
+    }
+
+    // Post-pass
+    const wordsK = Math.max(totalWords / 1000, 0.25);
+
+    if (litHits.length / wordsK > 3.5) {
+      for (const h of litHits) addIssue({ category: 'ai', severity: 'warn', shortTitle: `Нейро-литературщина («${h.text}»)`, start: h.start, end: h.end, paraIdx: h.paraIdx, text: h.text, reason: `Повышенная плотность слов-маркеров ИИ (${litHits.length} шт.).`, suggest: 'Часть стоит вычистить.', canDelete: true });
+    }
+
+    for (let i = 0; i < grayNoiseHist.length; i++) {
+      const c = grayNoiseHist[i];
+      const near = (i > 0 && c.bIdx - grayNoiseHist[i - 1].bIdx <= 3) || (i + 1 < grayNoiseHist.length && grayNoiseHist[i + 1].bIdx - c.bIdx <= 3);
+      if (near) addIssue({ category: 'noise', severity: 'warn', shortTitle: `Серый шум («${c.text}»)`, start: c.start, end: c.end, paraIdx: c.paraIdx, text: c.text, reason: 'Слово-паразит повторяется чаще 1 раза на 3–4 абзаца.', suggest: 'Удалите без потери смысла.', canDelete: true });
+    }
+
+    for (const [, hits] of sceneWarmth.entries()) {
+      if (hits.length > 1) {
+        for (let i = 1; i < hits.length; i++) {
+          addIssue({ category: 'noise', severity: 'warn', shortTitle: `Анти-«тепло» (${hits.length}× в сцене)`, start: hits[i].start, end: hits[i].end, paraIdx: hits[i].paraIdx, text: hits[i].text, reason: `Корень «тепл-/гре-» встретился ${hits.length} раз(а) в одной сцене.`, suggest: 'Замените точной интонацией или действием.' });
+        }
+      }
+    }
+
+    if (dramaticTagHist.length >= 3) {
+      for (let i = 0; i < dramaticTagHist.length; i++) {
+        const near = (i > 0 && dramaticTagHist[i].bIdx - dramaticTagHist[i - 1].bIdx <= 2) && (i + 1 < dramaticTagHist.length && dramaticTagHist[i + 1].bIdx - dramaticTagHist[i].bIdx <= 2);
+        if (near) {
+          const h = dramaticTagHist[i];
+          addIssue({ category: 'style', severity: 'info', shortTitle: `Перебор атрибуции («${h.text}»)`, start: h.start, end: h.end, paraIdx: h.paraIdx, text: h.text, reason: 'Несколько экспрессивных глаголов речи подряд («процедил/прошипел/рявкнул»).', suggest: 'Разбавьте нейтральным «сказал» или действием.' });
+        }
+      }
+    }
+
+    if (dashPunchlines.length / wordsK > 2.5) {
+      for (const h of dashPunchlines) addIssue({ category: 'rhythm', severity: 'warn', shortTitle: 'Перебор «тире-панчлайнов»', start: h.start, end: h.end, paraIdx: h.paraIdx, text: h.text, reason: `Частые драматичные концовки абзацев через тире (${dashPunchlines.length} шт.).`, suggest: 'Сделайте часть концовок спокойнее.' });
+    }
+
+    const maxD = (preset.donor_code_overuse && preset.donor_code_overuse.max_per_chapter) || 2;
+    for (const [dw, hits] of donorCounts.entries()) {
+      if (hits.length > maxD) {
+        for (let i = maxD; i < hits.length; i++) addIssue({ category: 'rhythm', severity: 'warn', shortTitle: `Повтор приёма («${hits[i].text}»)`, start: hits[i].start, end: hits[i].end, paraIdx: hits[i].paraIdx, text: hits[i].text, reason: `Яркий оборот использован ${hits.length} раз(а) в главе.`, suggest: 'Разнообразьте лексику.' });
+      }
+    }
+
+    const flaggedMag = new Set();
+    for (const [, hits] of stemWin.entries()) {
+      if (hits.length < 3) continue;
+      for (let i = 0; i < hits.length; i++) {
+        const grp = [hits[i]];
+        for (let j = i + 1; j < hits.length; j++) if (hits[j].bIdx - hits[i].bIdx <= 2) grp.push(hits[j]);
+        if (grp.length >= 3) {
+          for (const g of grp) {
+            const mk = `${g.start}_${g.end}`;
+            if (flaggedMag.has(mk)) continue;
+            flaggedMag.add(mk);
+            addIssue({ category: 'tautology', severity: 'info', shortTitle: `Слово-магнит («${g.word}» ${grp.length}×)`, start: g.start, end: g.end, paraIdx: g.paraIdx, text: g.word, reason: `Однокоренное слово встретилось ${grp.length} раза в 3 соседних абзацах.`, suggest: 'Чередуйте, если это не ключевой реквизит.' });
+          }
+        }
+      }
+    }
+
+    // Footnotes validation
+    const fnRep = { bodyNums: Array.from(bodyFootnotes.keys()), definedNums: Array.from(definedFootnotes.keys()), missingDefs: [], unusedDefs: [], hasInline: inlineFnCount > 0 };
+    for (const num of fnRep.definedNums) if (!bodyFootnotes.has(num)) fnRep.unusedDefs.push(num);
+    for (const [num, occs] of bodyFootnotes.entries()) {
+      if (!definedFootnotes.has(num)) {
+        fnRep.missingDefs.push(num);
+        for (const occ of occs) addIssue({ category: 'tech', severity: 'error', shortTitle: `Нет расшифровки ${occ.raw}`, start: occ.start, end: occ.end, paraIdx: occ.paraIdx, text: occ.raw, reason: `Для сноски ${occ.raw} не найдена расшифровка.`, suggest: 'Добавьте пояснение внизу за «---».' });
+      }
+    }
+
+    // Merge Layer 2 Deep AI Issues
+    if (Array.isArray(deepAiIssues)) {
+      for (const d of deepAiIssues) {
+        const idx = fullText.indexOf(d.quote);
+        if (idx === -1) continue;
+        const p = paragraphs.find(x => idx >= x.start && idx <= x.end);
+        if (!p) continue;
+        addIssue({ category: 'ai_deep', severity: d.severity || 'warn', shortTitle: d.title || 'Смысловой ИИ-аудит', start: idx, end: idx + d.quote.length, paraIdx: p.index, text: d.quote, reason: d.reason, suggest: d.suggest || 'Рекомендация ИИ-аудита.', replace: d.replace, chips: d.replace ? [d.replace] : [] });
+      }
+    }
+
+    // Sentence metrics & Liveliness Index (100 = live human text, 0 = robotic AI)
+    const lens = allSentenceMeta.map(x => x.wordCount);
+    const avgLen = lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0;
+    const variance = lens.length ? lens.reduce((acc, v) => acc + Math.pow(v - avgLen, 2), 0) / lens.length : 0;
+    const burstiness = Math.sqrt(variance);
+
+    const aiRate = issues.filter(i => i.category === 'ai').length / wordsK;
+    const aiDeepRate = issues.filter(i => i.category === 'ai_deep').length / wordsK;
+    const styleRate = issues.filter(i => i.category === 'style').length / wordsK;
+    const noiseRate = issues.filter(i => i.category === 'noise').length / wordsK;
+    const calqueRate = issues.filter(i => i.category === 'calque' && i.severity !== 'info').length / wordsK;
+    const rhythmWarns = issues.filter(i => i.category === 'rhythm' && i.severity !== 'info').length;
+
+    let penalty = 0;
+    penalty += Math.min(35, aiRate * 7);
+    penalty += Math.min(25, aiDeepRate * 6);
+    penalty += Math.min(16, (rhythmWarns / wordsK) * 4.5);
+    penalty += Math.min(12, Math.max(0, (noiseRate - 6) * 0.9));
+    penalty += Math.min(12, (calqueRate + styleRate * 0.5) * 3);
+    if (lens.length >= 15 && burstiness < 4.2) penalty += 16;
+    else if (lens.length >= 15 && burstiness < 5.4) penalty += 7;
+    const aiRisk = Math.round(Math.min(100, Math.max(0, penalty)));
+
+    const sevRank = { error: 0, warn: 1, info: 2 };
+    issues.sort((a, b) => a.start - b.start || sevRank[a.severity] - sevRank[b.severity]);
+
+    return {
+      paragraphs, issues, footnoteReport: fnRep,
+      stats: {
+        words: totalWords, chars: fullText.length, paragraphs: bodyParas.length,
+        sentences: lens.length, avgLen, burstiness, sentenceMeta: allSentenceMeta,
+        shortPct: lens.length ? Math.round((lens.filter(n => n <= 4).length / lens.length) * 100) : 0,
+        medPct: lens.length ? Math.round((lens.filter(n => n >= 5 && n <= 24).length / lens.length) * 100) : 0,
+        longPct: lens.length ? Math.round((lens.filter(n => n >= 25).length / lens.length) * 100) : 0,
+        aiRisk, aiRate, styleRate, noiseRate, calqueRate, rhythmWarns
+      }
+    };
+  }
+
+
+  K.Utils = {
+    stemRu,
+    isWordChar,
+    escapeHtml,
+    escapeRegex,
+    preserveCase,
+    checkYoHard,
+    findBounded,
+    parseFb2Xml,
+    extractDocxText
+  };
+
+  K.Engine = {
+    parseParagraphSpans,
+    getSpanTypeAt,
+    splitSentences,
+    analyzeText
+  };
+})(window.Kamerton = window.Kamerton || {});
