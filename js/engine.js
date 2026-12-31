@@ -31,7 +31,10 @@
     EPITHET_RE,
     FINE_RE,
     IMPERIAL_RE,
-    PARTICIPLE_RE
+    PARTICIPLE_RE,
+    PROFANITY_WHITELIST,
+    BROKEN_PROFANITY_MAP,
+    PROFANITY_RULES
   } = K.Dict;
 
   /* ==========================================================================
@@ -69,8 +72,11 @@
 
   function preserveCase(orig, repl) {
     if (!orig || !repl) return repl;
-    if (orig === orig.toUpperCase() && orig.length > 1) return repl.toUpperCase();
-    if (orig[0] === orig[0].toUpperCase()) return repl[0].toUpperCase() + repl.slice(1);
+    const letters = orig.replace(/[^а-яёА-ЯЁa-zA-Z]/g, '');
+    if (letters.length > 1 && letters === letters.toUpperCase()) return repl.toUpperCase();
+    if (letters.length > 0 && letters[0] === letters[0].toUpperCase() && letters[0] !== letters[0].toLowerCase()) {
+      return repl[0].toUpperCase() + repl.slice(1);
+    }
     return repl;
   }
 
@@ -235,6 +241,228 @@
     }
     return null;
   }
+
+  // Инспектор обсценной лексики — 3 режима: 'star' | 'ban' | 'off' (Приоритет 2, Шаг 2.2)
+  const BAD_CONSONANT_STAR_PATTERNS = [
+    { re: /^(?:на|по|о|а|ни|не|до|за|от|под|при|раз|рас|вы|в|с|у|пере|про)?\*у(?:й[а-яё]*|[её][а-яё]*|я[а-яё]*|и[а-яё]*)$/i, fix: (w) => w.replace('*у', 'х*') },
+    { re: /^(?:на|по|ни|не|до)?ху\*$/i, fix: (w) => w.slice(0, -2) + '*й' },
+    { re: /^(?:про|вы|на|по|от|раз)?(?:б\*я|\*ля)(?:д[а-яё]*|т[ьъ]?|)$/i, fix: (w) => w.replace(/(?:б\*я|\*ля)/i, 'бл*') },
+    { re: /^(?:про|вы|на|по|от|раз)?бля\*([а-яё]*)$/i, fix: (w) => w.replace(/бля\*/i, 'бл*д') },
+    { re: /^([а-яё]{0,6})(?:пи\*д|пиз\*|\*изд)([а-яё]*)$/i, fix: (w) => w.replace(/(?:пи\*д|пиз\*|\*изд)/i, 'п*зд') },
+    {
+      re: /^((?:[а-яё]{0,6}[ъь]|за|на|по|про|при|до|вы|у|пере|не|долбо|мозго|осто)?)([её])\*([ауеёилнст][а-яё]*)$/i,
+      fix: (w) => w.replace(/([её])\*([ауеёилнст])/i, (_, v1, next) => /[ауеёи]/i.test(next) ? v1 + 'б*' : '*б' + next)
+    }
+  ];
+
+  const MULTI_STAR_HINTS = [
+    { re: /^х\*\*$/i, fix: 'х*й' },
+    { re: /^нах\*\*$/i, fix: 'нах*й' },
+    { re: /^пох\*\*$/i, fix: 'пох*й' },
+    { re: /^б\*+ск([а-яё]*)$/i, fix: (m) => 'бл*дск' + m[1] },
+    { re: /^бл\*+ск([а-яё]*)$/i, fix: (m) => 'бл*дск' + m[1] },
+    { re: /^бл\*+[ьъ]?$/i, fix: 'бл*дь' },
+    { re: /^п\*+дец$/i, fix: 'п*здец' },
+    { re: /^п\*+зд\*+ц$/i, fix: 'п*здец' },
+    { re: /^п\*+да$/i, fix: 'п*зда' },
+    { re: /^е\*+ть$/i, fix: 'еб*ть' },
+    { re: /^еб\*+ь$/i, fix: 'еб*ть' }
+  ];
+
+  function isOpenProfanity(lw) {
+    if (PROFANITY_WHITELIST.has(lw)) return false;
+    return PROFANITY_RULES.openBlya.test(lw)
+      || PROFANITY_RULES.openHuy.test(lw)
+      || PROFANITY_RULES.openPizd.test(lw)
+      || PROFANITY_RULES.openYob.test(lw);
+  }
+
+  function isValidStarredProfanity(lw) {
+    return PROFANITY_RULES.starValidBlya.test(lw)
+      || PROFANITY_RULES.starValidHuy.test(lw)
+      || PROFANITY_RULES.starValidPizd.test(lw)
+      || PROFANITY_RULES.starValidYob.test(lw);
+  }
+
+  function suggestStarForOpen(raw) {
+    const lw = raw.toLowerCase();
+    const rawChips = [];
+    if (PROFANITY_RULES.openBlya.test(lw)) {
+      const idx = lw.indexOf('бля');
+      if (idx !== -1) rawChips.push(lw.slice(0, idx) + 'бл*' + lw.slice(idx + 3));
+    } else if (PROFANITY_RULES.openPizd.test(lw)) {
+      const idx = lw.indexOf('пизд');
+      if (idx !== -1) rawChips.push(lw.slice(0, idx) + 'п*зд' + lw.slice(idx + 4));
+    } else if (PROFANITY_RULES.openHuy.test(lw)) {
+      const m = lw.match(/ху(?=[йеёяию])/);
+      if (m) rawChips.push(lw.slice(0, m.index) + 'х*' + lw.slice(m.index + 2));
+    } else if (PROFANITY_RULES.openYob.test(lw)) {
+      const mPref = lw.match(/^((?:в|с|об|от|под|раз|из|пред)[ъь]|за|на|по|про|при|до|вы|у|пере|не|о|недо|полу|само|мозго|долбо|козло|осто|зло|мудо|хуе|скоро|голово)([её])б([ауеёиоыяю])?(.*)$/);
+      if (mPref) {
+        const [, pref, v1, v2 = '', rest] = mPref;
+        if (v2) {
+          if (/[ъь]$/.test(pref)) {
+            rawChips.push(pref + '*б' + v2 + rest);
+            rawChips.push(pref + v1 + 'б*' + rest);
+          } else {
+            rawChips.push(pref + v1 + 'б*' + rest);
+            rawChips.push(pref + '*б' + v2 + rest);
+          }
+        } else {
+          rawChips.push(pref + '*б' + rest);
+        }
+      } else {
+        const m = lw.match(/^([её])б([ауеёиоыяю])?(.*)$/);
+        if (m) {
+          const [, v1, v2 = '', rest] = m;
+          if (v2) {
+            rawChips.push(v1 + 'б*' + rest);
+            rawChips.push('*б' + v2 + rest);
+          } else {
+            rawChips.push('*б' + rest);
+          }
+        }
+      }
+    }
+    const seen = new Set(), out = [];
+    for (const c of rawChips) {
+      const pc = preserveCase(raw, c);
+      if (!seen.has(pc)) { seen.add(pc); out.push(pc); }
+    }
+    return out;
+  }
+
+  function suggestFixForMultiStar(raw) {
+    const lw = raw.toLowerCase();
+    for (const h of MULTI_STAR_HINTS) {
+      const m = lw.match(h.re);
+      if (m) {
+        const res = typeof h.fix === 'function' ? h.fix(m) : h.fix;
+        return [preserveCase(raw, res)];
+      }
+    }
+    return [];
+  }
+
+  function checkProfanityToken(raw, mode) {
+    if (mode === 'off') return null;
+
+    // Аккуратно отделяем внешние маркеры Markdown-курсива/жирного (*слово*, **текст**)
+    let token = raw;
+    let leadOff = 0;
+    const outerMatch = raw.match(/^(\*+)([а-яёА-ЯЁ]+)(\*+)$/);
+    if (outerMatch) {
+      token = outerMatch[2];
+      leadOff = outerMatch[1].length;
+    } else {
+      const leadOnly = raw.match(/^(\*+)([а-яёА-ЯЁ]+)$/);
+      if (leadOnly && !PROFANITY_RULES.starValidYob.test(raw.toLowerCase()) && !BAD_CONSONANT_STAR_PATTERNS.some(p => p.re.test(raw.toLowerCase())) && !PROFANITY_RULES.edgeMultiStar.test(raw.toLowerCase())) {
+        token = leadOnly[2];
+        leadOff = leadOnly[1].length;
+      } else {
+        const trailOnly = raw.match(/^([а-яёА-ЯЁ]+)(\*+)$/);
+        if (trailOnly && !PROFANITY_RULES.starValidBlya.test(raw.toLowerCase()) && !BAD_CONSONANT_STAR_PATTERNS.some(p => p.re.test(raw.toLowerCase())) && !PROFANITY_RULES.edgeMultiStar.test(raw.toLowerCase())) {
+          token = trailOnly[1];
+          leadOff = 0;
+        }
+      }
+    }
+
+    const lw = token.toLowerCase();
+    const starCount = (lw.match(/\*/g) || []).length;
+
+    // Случай 1: в слове есть звёздочка(и)
+    if (starCount > 0) {
+      const hasInnerStar = /[а-яё]\*+[а-яё]/.test(lw);
+      if (starCount > 1) {
+        if (!hasInnerStar && !PROFANITY_RULES.edgeMultiStar.test(lw)) return null;
+        const chips = mode === 'star' ? suggestFixForMultiStar(token) : [];
+        return {
+          leadOff, text: token,
+          shortTitle: `Звёздочки («${token}»)`,
+          reason: mode === 'ban'
+            ? 'Замаскированная обсценная лексика (включён режим без мата).'
+            : 'Больше одной «*» в слове: по редакционному стандарту заменяется ровно одна гласная в корне.',
+          suggest: mode === 'ban'
+            ? 'Уберите мат или замените литературным аналогом.'
+            : (chips.length ? `Замените ровно одну гласную на «*», например: «${chips[0]}».` : 'Оставьте ровно одну «*» на месте гласной, сохраняя длину слова.'),
+          replace: chips[0],
+          chips
+        };
+      }
+
+      // Ровно 1 звёздочка
+      if (isValidStarredProfanity(lw)) {
+        if (mode === 'ban') {
+          return {
+            leadOff, text: token,
+            shortTitle: `Мат со «*» («${token}»)`,
+            reason: 'Обсценная лексика со звёздочкой запрещена в выбранном режиме («Мат: запрещён»).',
+            suggest: 'Уберите слово или подберите литературный экспрессивный аналог.',
+            chips: []
+          };
+        }
+        return null; // В режиме 'star' корректная 1-звёздочная маскировка полностью разрешена!
+      }
+
+      // 1 звёздочка, но стоит на согласной (ху*, *уй, б*ядь, пи*дец, е*ать)
+      for (const p of BAD_CONSONANT_STAR_PATTERNS) {
+        if (p.re.test(lw)) {
+          const fixed = preserveCase(token, p.fix(lw));
+          return {
+            leadOff, text: token,
+            shortTitle: mode === 'ban' ? `Мат («${token}»)` : `«*» не на гласной («${token}»)`,
+            reason: mode === 'ban'
+              ? 'Обсценная лексика запрещена в выбранном режиме.'
+              : 'Звёздочка стоит на месте согласной. По стандарту площадок заменяют ровно одну гласную в корне.',
+            suggest: mode === 'ban'
+              ? 'Замените на литературный экспрессивный аналог.'
+              : `Корректное оформление: «${fixed}».`,
+            replace: mode === 'star' ? fixed : undefined,
+            chips: mode === 'star' ? [fixed] : []
+          };
+        }
+      }
+      return null;
+    }
+
+    // Случай 2: битый корень (выпали буквы или лишняя согласная: блдский, пздц, ебнать, нахй)
+    if (BROKEN_PROFANITY_MAP[lw]) {
+      const fixed = preserveCase(token, BROKEN_PROFANITY_MAP[lw]);
+      return {
+        leadOff, text: token,
+        shortTitle: `Битый корень («${token}»)`,
+        reason: mode === 'ban'
+          ? 'Искажённый матерный корень (включён режим без мата).'
+          : 'Потеряны буквы или добавлена лишняя согласная в корне мата. Длина слова со «*» должна совпадать с оригиналом.',
+        suggest: mode === 'ban'
+          ? 'Уберите слово или замените на литературный аналог.'
+          : `Исправить по стандарту: «${fixed}».`,
+        replace: mode === 'star' ? fixed : undefined,
+        chips: mode === 'star' ? [fixed] : []
+      };
+    }
+
+    // Случай 3: открытый мат без звёздочки
+    if (isOpenProfanity(lw)) {
+      const chips = mode === 'star' ? suggestStarForOpen(token) : [];
+      return {
+        leadOff, text: token,
+        shortTitle: mode === 'ban' ? `Мат («${token}»)` : `Открытый мат («${token}»)`,
+        reason: mode === 'ban'
+          ? 'Обсценная лексика запрещена в выбранном режиме («Мат: запрещён»).'
+          : 'Открытый мат без звёздочки. По стандарту площадок нужно заменить ровно одну гласную в корне на «*».',
+        suggest: mode === 'ban'
+          ? 'Замените на литературный экспрессивный аналог.'
+          : (chips.length ? `Замаскировать одной «*»: «${chips[0]}».` : 'Замените одну гласную в корне на «*».'),
+        replace: chips[0],
+        chips
+      };
+    }
+
+    return null;
+  }
+
 
   // Авто-детектор имён собственных с заглавной буквы (Приоритет 2, Шаг 2.1)
   const TITLE_CASE_RE = /^[А-ЯЁ][а-яё]{2,}$/;
@@ -653,12 +881,27 @@
         }
       }
 
-      if (opts.profanityStar) {
-        const pRe = /[а-яёА-ЯЁ]+\*+[а-яёА-ЯЁ]+/g;
+      const profMode = opts.profanityMode || (opts.profanityStar === false ? 'off' : 'star');
+      if (profMode !== 'off') {
+        const pRe = /[а-яёА-ЯЁ*]+/g;
         let pm;
         while ((pm = pRe.exec(text)) !== null) {
-          if ((pm[0].match(/\*/g) || []).length > 1) {
-            addIssue({ category: 'tech', severity: 'error', shortTitle: `Звёздочки («${pm[0]}»)`, start: base + pm.index, end: base + pm.index + pm[0].length, paraIdx: p.index, text: pm[0], reason: 'Больше одной «*» в слове.', suggest: 'Заменяйте ровно одну гласную на «*».' });
+          const hit = checkProfanityToken(pm[0], profMode);
+          if (hit) {
+            const hStart = base + pm.index + hit.leadOff;
+            addIssue({
+              category: 'tech',
+              severity: 'error',
+              shortTitle: hit.shortTitle,
+              start: hStart,
+              end: hStart + hit.text.length,
+              paraIdx: p.index,
+              text: hit.text,
+              reason: hit.reason,
+              suggest: hit.suggest,
+              replace: hit.replace,
+              chips: hit.chips
+            });
           }
         }
       }
@@ -857,6 +1100,7 @@
     getSpanTypeAt,
     splitSentences,
     detectAutoProperNouns,
+    checkProfanityToken,
     analyzeText
   };
 })(window.Kamerton = window.Kamerton || {});

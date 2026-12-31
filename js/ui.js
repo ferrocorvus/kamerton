@@ -5,7 +5,7 @@
 (function (K) {
   'use strict';
 
-  const { MODES, PROVIDER_MODELS, DEFAULT_PRESETS, DEMO_TEXT, CATEGORIES } = K.Dict;
+  const { MODES, PROVIDER_MODELS, DEFAULT_PRESETS, DEMO_TEXT, CATEGORIES, PROFANITY_MODES } = K.Dict;
   const { escapeHtml, parseFb2Xml, extractDocxText } = K.Utils;
   const { analyzeText } = K.Engine;
 
@@ -26,7 +26,7 @@
     presets: [],
     activePresetId: 'none',
     showPersonalPresets: true,
-    opts: { pov: '3rd', profanityStar: true, yoStrict: true },
+    opts: { pov: '3rd', profanityMode: 'star', profanityStar: true, yoStrict: true },
     api: { provider: 'gemini', model: 'gemini-3.5-flash-lite', key: '', style: '' },
     text: '',
     analysis: null,
@@ -150,7 +150,7 @@
 
   function syncMenuLabels() {
     el.menuPovLabel.textContent = `Лицо: ${state.opts.pov === '1st' ? '1-е (я / меня)' : '3-е (он / она)'}`;
-    el.menuSiteStdLabel.textContent = `Мат со звёздочкой (*): ${state.opts.profanityStar ? 'Вкл' : 'Выкл'}`;
+    el.menuSiteStdLabel.textContent = (PROFANITY_MODES[state.opts.profanityMode] || PROFANITY_MODES.star).label;
     el.menuYoLabel.textContent = `Тотальная Ё-фикация: ${state.opts.yoStrict ? 'Вкл' : 'Выкл'}`;
     el.apiDot.classList.toggle('on', Boolean(state.api.key));
     const p = getPreset();
@@ -721,10 +721,15 @@
     if (state.analysis) runAnalysis(false);
     showToast(el.menuPovLabel.textContent);
   });
+  const PROFANITY_ORDER = ['star', 'ban', 'off'];
   el.menuSiteStd.addEventListener('click', () => {
-    state.opts.profanityStar = !state.opts.profanityStar;
+    const cur = state.opts.profanityMode || 'star';
+    const next = PROFANITY_ORDER[(PROFANITY_ORDER.indexOf(cur) + 1) % PROFANITY_ORDER.length];
+    state.opts.profanityMode = next;
+    state.opts.profanityStar = next !== 'off';
     saveOpts(); syncMenuLabels();
     if (state.analysis) runAnalysis(false);
+    showToast((PROFANITY_MODES[next] && PROFANITY_MODES[next].toast) || el.menuSiteStdLabel.textContent);
   });
   el.menuYoToggle.addEventListener('click', () => {
     state.opts.yoStrict = !state.opts.yoStrict;
@@ -961,7 +966,13 @@
     const sm = localStorage.getItem(K_MODE);
     if (sm && MODES[sm]) state.modeId = sm;
     const so = localStorage.getItem(K_OPTS);
-    if (so) state.opts = { ...state.opts, ...JSON.parse(so) };
+    if (so) {
+      const parsedOpts = JSON.parse(so);
+      if (!parsedOpts.profanityMode && typeof parsedOpts.profanityStar === 'boolean') {
+        parsedOpts.profanityMode = parsedOpts.profanityStar ? 'star' : 'off';
+      }
+      state.opts = { ...state.opts, ...parsedOpts };
+    }
     const sa = localStorage.getItem(K_API);
     if (sa) state.api = { ...state.api, ...JSON.parse(sa) };
     applyTheme(localStorage.getItem(K_THEME) || 'dark');
