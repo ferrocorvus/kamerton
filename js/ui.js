@@ -5,7 +5,7 @@
 (function (K) {
   'use strict';
 
-  const { MODES, PROVIDER_MODELS, DEFAULT_PRESETS, DEMO_TEXT, CATEGORIES, PROFANITY_MODES } = K.Dict;
+  const { MODES, POV_MODES, PROVIDER_MODELS, DEFAULT_PRESETS, DEMO_TEXT, CATEGORIES, PROFANITY_MODES } = K.Dict;
   const { escapeHtml, parseFb2Xml, extractDocxText } = K.Utils;
   const { analyzeText } = K.Engine;
 
@@ -110,8 +110,13 @@
     menuPovToggle: $('menuPovToggle'), menuPovLabel: $('menuPovLabel'),
     menuSiteStd: $('menuSiteStd'), menuSiteStdLabel: $('menuSiteStdLabel'),
     menuYoToggle: $('menuYoToggle'), menuYoLabel: $('menuYoLabel'),
-    menuOpenPresets: $('menuOpenPresets'),
-    modeSegmented: $('modeSegmented'), btnPresets: $('btnPresets'), activePresetLabel: $('activePresetLabel'),
+    menuPovSub: $('menuPovSub'),
+    menuOpenPresets: $('menuOpenPresets'), menuOpenHelp: $('menuOpenHelp'),
+    btnHelpModal: $('btnHelpModal'),
+    modeSegmented: $('modeSegmented'),
+    btnPovPill: $('btnPovPill'), activePovPillLabel: $('activePovPillLabel'),
+    btnPresets: $('btnPresets'), activePresetLabel: $('activePresetLabel'),
+    modeHintText: $('modeHintText'), btnInlineHelp: $('btnInlineHelp'),
     tabEditor: $('tabEditor'), tabXray: $('tabXray'),
     btnAnalyze: $('btnAnalyze'), btnAiAudit: $('btnAiAudit'),
     aiProgress: $('aiProgress'), aiProgressText: $('aiProgressText'), aiProgressFill: $('aiProgressFill'), btnCancelAi: $('btnCancelAi'),
@@ -137,6 +142,8 @@
     modelSuggestions: $('modelSuggestions'), apiKeyInput: $('apiKeyInput'), apiStyleInput: $('apiStyleInput'),
     apiTestStatus: $('apiTestStatus'), btnCloseApi: $('btnCloseApi'), btnCancelApi: $('btnCancelApi'),
     btnSaveApi: $('btnSaveApi'), btnTestApi: $('btnTestApi'), btnClearApi: $('btnClearApi'),
+    helpModal: $('helpModal'), helpModesList: $('helpModesList'),
+    btnCloseHelp: $('btnCloseHelp'), btnOkHelp: $('btnOkHelp'),
     toast: $('toast')
   };
 
@@ -149,7 +156,14 @@
   }
 
   function syncMenuLabels() {
-    el.menuPovLabel.textContent = `Лицо: ${state.opts.pov === '1st' ? '1-е (я / меня)' : '3-е (он / она)'}`;
+    const pov = POV_MODES[state.opts.pov] || POV_MODES['3rd'];
+    const mode = getMode();
+    el.menuPovLabel.textContent = pov.menuLabel;
+    if (el.menuPovSub) el.menuPovSub.textContent = pov.desc;
+    if (el.activePovPillLabel) el.activePovPillLabel.textContent = pov.shortLabel;
+    if (el.btnPovPill) el.btnPovPill.title = `${pov.menuLabel} — ${pov.desc} Нажмите, чтобы переключить.`;
+    if (el.modeHintText) el.modeHintText.textContent = mode.shortDesc || '';
+
     el.menuSiteStdLabel.textContent = (PROFANITY_MODES[state.opts.profanityMode] || PROFANITY_MODES.star).label;
     el.menuYoLabel.textContent = `Тотальная Ё-фикация: ${state.opts.yoStrict ? 'Вкл' : 'Выкл'}`;
     el.apiDot.classList.toggle('on', Boolean(state.api.key));
@@ -185,11 +199,26 @@
 
     const r = 32, circ = 2 * Math.PI * r;
     const offset = circ * (1 - liveliness / 100);
-    let stCls = 'ok', stLabel = 'Живой текст', strokeCol = 'var(--ok-border)', title = 'Звучит как живой автор';
-    if (aiRisk >= 55) { stCls = 'err'; stLabel = 'Заметен ИИ'; strokeCol = 'var(--err-border)'; title = 'Заметен «нейросетевой душок»'; }
-    else if (aiRisk >= 26) { stCls = 'warn'; stLabel = 'Есть следы'; strokeCol = 'var(--warn-border)'; title = 'Есть отдельные штампы или калька'; }
-
     const activePenRows = rows.filter(row => row.affectsScore && row.penalty > 0);
+    const topPenRow = [...activePenRows].sort((a, b) => b.penalty - a.penalty)[0];
+    const WARN_TITLES = {
+      ai: 'Есть следы ИИ и штампы',
+      rhythm: 'Ритм проседает — текст звучит ровно',
+      style: 'Заметен канцелярит или калька',
+      noise: 'Много словесного мусора и фильтров',
+      tautology: 'Много повторов или сбоев фокуса'
+    };
+
+    let stCls = 'ok', stLabel = 'Живой текст', strokeCol = 'var(--ok-border)', title = 'Живой, чистый текст';
+    if (aiRisk >= 55) {
+      stCls = 'err'; stLabel = 'Заметен ИИ'; strokeCol = 'var(--err-border)';
+      title = 'Заметен «нейросетевой душок»';
+    } else if (aiRisk >= 26) {
+      stCls = 'warn'; stLabel = 'Нужна правка'; strokeCol = 'var(--warn-border)';
+      title = (topPenRow && WARN_TITLES[topPenRow.id]) || 'Есть стилистические шероховатости';
+    } else if (aiRisk > 0) {
+      title = 'Звучит как живой автор';
+    }
     const penaltySummary = activePenRows.length
       ? `Снято ${localRisk} из 100 б.: ` + activePenRows.map(row => `${row.label.toLowerCase()} (−${row.penalty})`).join(', ') + '.'
       : 'Все показатели стиля и ритма в пределах нормы — штрафов нет.';
@@ -213,6 +242,7 @@
         <div class="verdict-title-line">
           <h2 class="verdict-title">${title}</h2>
           <span class="status-chip ${stCls}">${stLabel} · риск ИИ ${aiRisk}%</span>
+          <button type="button" class="link-btn js-open-help">Как считаются баллы?</button>
         </div>
         <p class="verdict-desc">
           ${escapeHtml(penaltySummary)}
@@ -699,6 +729,28 @@
   }
   function closeApiModal() { el.apiModal.classList.remove('open'); }
 
+  // Help modal
+  function renderHelpModes() {
+    if (!el.helpModesList) return;
+    el.helpModesList.innerHTML = Object.values(MODES).map(m => `
+      <div class="help-item${m.id === state.modeId ? ' active-mode' : ''}">
+        <div class="help-item-head">
+          <strong>${escapeHtml(m.name)}</strong>
+          ${m.id === state.modeId ? '<span class="status-chip ok">Активен</span>' : ''}
+        </div>
+        <p>${escapeHtml(m.shortDesc)}</p>
+        <div class="help-meta"><b>Проверяет:</b> ${escapeHtml(m.checksSummary)}</div>
+        <div class="help-meta muted"><b>Не трогает:</b> ${escapeHtml(m.skipsSummary)}</div>
+      </div>
+    `).join('');
+  }
+  function openHelpModal() {
+    el.menuPopover.classList.remove('open');
+    renderHelpModes();
+    el.helpModal.classList.add('open');
+  }
+  function closeHelpModal() { el.helpModal.classList.remove('open'); }
+
   /* ==========================================================================
      9. EVENT LISTENERS
      ========================================================================== */
@@ -719,7 +771,7 @@
     if (!btn) return;
     state.modeId = btn.dataset.mode;
     el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-    saveOpts();
+    saveOpts(); syncMenuLabels();
     if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
     showToast(`Режим: ${getMode().name}`);
   });
@@ -739,12 +791,15 @@
   el.btnMenu.addEventListener('click', (e) => { e.stopPropagation(); el.menuPopover.classList.toggle('open'); });
   document.addEventListener('click', (e) => { if (!el.menuPopover.contains(e.target) && e.target !== el.btnMenu) el.menuPopover.classList.remove('open'); });
 
-  el.menuPovToggle.addEventListener('click', () => {
+  function togglePov() {
     state.opts.pov = state.opts.pov === '3rd' ? '1st' : '3rd';
     saveOpts(); syncMenuLabels();
     if (state.analysis) runAnalysis(false);
-    showToast(el.menuPovLabel.textContent);
-  });
+    const pov = POV_MODES[state.opts.pov] || POV_MODES['3rd'];
+    showToast(`${pov.menuLabel} — ${pov.desc}`);
+  }
+  el.menuPovToggle.addEventListener('click', togglePov);
+  if (el.btnPovPill) el.btnPovPill.addEventListener('click', togglePov);
   const PROFANITY_ORDER = ['star', 'ban', 'off'];
   el.menuSiteStd.addEventListener('click', () => {
     const cur = state.opts.profanityMode || 'star';
@@ -762,6 +817,13 @@
   });
   el.menuOpenPresets.addEventListener('click', openPresetsModal);
   el.btnPresets.addEventListener('click', openPresetsModal);
+  if (el.btnHelpModal) el.btnHelpModal.addEventListener('click', openHelpModal);
+  if (el.menuOpenHelp) el.menuOpenHelp.addEventListener('click', openHelpModal);
+  if (el.btnInlineHelp) el.btnInlineHelp.addEventListener('click', openHelpModal);
+  if (el.btnCloseHelp) el.btnCloseHelp.addEventListener('click', closeHelpModal);
+  if (el.btnOkHelp) el.btnOkHelp.addEventListener('click', closeHelpModal);
+  if (el.helpModal) el.helpModal.addEventListener('click', (e) => { if (e.target === el.helpModal) closeHelpModal(); });
+  el.verdictRow.addEventListener('click', (e) => { if (e.target.closest('.js-open-help')) openHelpModal(); });
 
   // File import (.txt, .md, .fb2, .docx)
   el.fileInput.addEventListener('change', async (e) => {

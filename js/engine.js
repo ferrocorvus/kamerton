@@ -812,6 +812,7 @@
           if (inSent.length >= 3) {
             addIssue({
               category: 'ai',
+              subKind: 'punct_ai',
               severity: 'warn',
               isParaLevel: true,
               paraIdx: p.index,
@@ -1055,53 +1056,57 @@
       for (const h of dashPunchlines) addIssue({ category: 'rhythm', severity: 'warn', shortTitle: 'Перебор «тире-панчлайнов»', start: h.start, end: h.end, paraIdx: h.paraIdx, text: h.text, reason: `Частые драматичные концовки абзацев через тире (${dashPunchlines.length} шт.).`, suggest: 'Сделайте часть концовок спокойнее.' });
     }
 
-    // Кластерный радар авторского тире «—» (не трогает диалоги!)
+    // Кластерный радар авторского тире «—» (откалиброван под русский худлит, не трогает диалоги!)
+    // В русском языке 1 авторское тире на абзац — норма; ловим только реальный перебор (2+ тире в 4+ абзацах подряд или плотность > 22/1000 сл.).
     const authorDashRate = totalAuthorDashes / wordsK;
+    const heavyDashParas = authorDashParas.filter(item => item.dashes.length >= 2);
     const flaggedDashParas = new Set();
-    // 3+ абзаца подряд с авторскими тире
+
     let dashStreak = [];
-    for (let i = 0; i < authorDashParas.length; i++) {
-      const cur = authorDashParas[i];
+    for (let i = 0; i < heavyDashParas.length; i++) {
+      const cur = heavyDashParas[i];
       if (!dashStreak.length || cur.bIdx === dashStreak[dashStreak.length - 1].bIdx + 1) {
         dashStreak.push(cur);
       } else {
-        if (dashStreak.length >= 3) dashStreak.forEach(x => flaggedDashParas.add(x.paraIdx));
+        if (dashStreak.length >= 4) dashStreak.forEach(x => flaggedDashParas.add(x.paraIdx));
         dashStreak = [cur];
       }
     }
-    if (dashStreak.length >= 3) dashStreak.forEach(x => flaggedDashParas.add(x.paraIdx));
+    if (dashStreak.length >= 4) dashStreak.forEach(x => flaggedDashParas.add(x.paraIdx));
 
-    if (totalAuthorDashes >= 6 && authorDashRate > 14) {
-      for (const item of authorDashParas) {
-        if (item.dashes.length >= 2) flaggedDashParas.add(item.paraIdx);
+    if (totalAuthorDashes >= 10 && authorDashRate > 22) {
+      for (const item of heavyDashParas) {
+        flaggedDashParas.add(item.paraIdx);
       }
     }
     if (flaggedDashParas.size > 0) {
-      for (const item of authorDashParas) {
+      for (const item of heavyDashParas) {
         if (!flaggedDashParas.has(item.paraIdx)) continue;
         const pObj = paragraphs[item.paraIdx];
         addIssue({
           category: 'ai',
-          severity: 'warn',
+          subKind: 'punct_ai',
+          severity: 'info',
           isParaLevel: true,
           paraIdx: item.paraIdx,
           start: pObj.start,
           end: pObj.end,
-          badge: `Авторское тире (${item.dashes.length}×)`,
-          shortTitle: 'Кластер авторского тире «—» (маркер ИИ)',
+          badge: `Частое тире (${item.dashes.length}×)`,
+          shortTitle: 'Частое авторское тире «—» (совет)',
           text: pObj.text.slice(0, 120) + (pObj.text.length > 120 ? '…' : ''),
-          reason: `Повышенная плотность авторского тире «—» вне диалогов (${totalAuthorDashes} шт., ${authorDashRate.toFixed(1)}/1000 сл.) или серия абзацев подряд с тире.`,
-          suggest: 'Разнообразьте пунктуацию (запятые, двоеточие, точка) — тире диалогов не затрагиваются.'
+          reason: `В русском худлите тире — норма, но в этом отрывке авторское тире «—» встречается особенно плотно (${totalAuthorDashes} шт., ${authorDashRate.toFixed(1)}/1000 сл., по ${item.dashes.length} в абзаце).`,
+          suggest: 'По желанию замените часть тире на запятую, двоеточие или точку (тире диалогов не затрагиваются).'
         });
       }
     }
 
     // Кластерный радар «Правила трёх» (X, Y и Z)
     const r3Rate = ruleOfThreeHits.length / wordsK;
-    if ((ruleOfThreeHits.length >= 3 && r3Rate > 3.5) || ruleOfThreeHits.some((h, i) => i > 0 && h.bIdx - ruleOfThreeHits[i - 1].bIdx <= 1)) {
+    if ((ruleOfThreeHits.length >= 3 && r3Rate > 4.0) || ruleOfThreeHits.some((h, i) => i > 0 && h.bIdx - ruleOfThreeHits[i - 1].bIdx <= 1)) {
       for (const h of ruleOfThreeHits) {
         addIssue({
           category: 'ai',
+          subKind: 'punct_ai',
           severity: 'info',
           shortTitle: '«Правило трёх» (приём ИИ)',
           start: h.start,
@@ -1165,8 +1170,10 @@
     const variance = lens.length ? lens.reduce((acc, v) => acc + Math.pow(v - avgLen, 2), 0) / lens.length : 0;
     const burstiness = Math.sqrt(variance);
 
-    const aiWarnIssues = issues.filter(i => i.category === 'ai' && i.severity !== 'info');
-    const aiInfoIssues = issues.filter(i => i.category === 'ai' && i.severity === 'info');
+    const aiCoreIssues = issues.filter(i => i.category === 'ai' && i.subKind !== 'punct_ai');
+    const aiPunctIssues = issues.filter(i => i.category === 'ai' && i.subKind === 'punct_ai');
+    const aiPunctWarns = aiPunctIssues.filter(i => i.severity !== 'info').length;
+    const aiPunctInfos = aiPunctIssues.filter(i => i.severity === 'info').length;
     const aiDeepIssues = issues.filter(i => i.category === 'ai_deep');
     const styleCalqueIssues = issues.filter(i => (i.category === 'style' || i.category === 'calque') && i.severity !== 'info');
     const noiseIssues = issues.filter(i => i.category === 'noise');
@@ -1175,8 +1182,7 @@
     const rhythmWarns = issues.filter(i => i.category === 'rhythm' && i.severity !== 'info').length;
     const techGlossaryErrors = issues.filter(i => (i.category === 'tech' || i.category === 'glossary') && i.severity === 'error').length;
 
-    const aiEffCount = aiWarnIssues.length + aiInfoIssues.length * 0.4;
-    const aiRate = aiEffCount / wordsK;
+    const aiRate = aiCoreIssues.length / wordsK;
     const aiDeepRate = aiDeepIssues.length / wordsK;
     const styleRate = issues.filter(i => i.category === 'style').length / wordsK;
     const calqueRate = issues.filter(i => i.category === 'calque' && i.severity !== 'info').length / wordsK;
@@ -1185,12 +1191,18 @@
     const tautRate = tautWarnIssues.length / wordsK;
     const rhythmWarnRate = rhythmWarns / wordsK;
 
-    // 1) Следы ИИ (штампы, психо-глянец, пунктуация ИИ + Слой 2) — до 35 (и до +25 за Слой 2)
-    const aiLocalPen = aiRate > 1.5 ? Math.min(35, Math.round((aiRate - 1.5) * 6.5)) : 0;
+    // 1) Следы ИИ: реальные штампы/глянец (до −35), мягкий потолок за пунктуацию ИИ (до −6), Слой 2 (до −25)
+    const aiCorePen = aiRate > 1.5 ? Math.min(35, Math.round((aiRate - 1.5) * 6.5)) : 0;
+    const aiPunctPen = Math.min(6, aiPunctWarns * 2 + Math.floor(aiPunctInfos / 2));
+    const aiLocalPen = Math.min(35, aiCorePen + aiPunctPen);
     const aiDeepPen = aiDeepIssues.length > 0 ? Math.min(25, Math.round(aiDeepRate * 6)) : 0;
     const aiPen = aiLocalPen + aiDeepPen;
-    const aiStatus = aiPen === 0 ? 'ok' : (aiRate <= 4.5 && aiDeepPen <= 8 ? 'warn' : 'err');
-    const aiTotalCount = aiWarnIssues.length + aiInfoIssues.length + aiDeepIssues.length;
+    const aiStatus = aiPen === 0
+      ? 'ok'
+      : (aiCorePen === 0 && aiDeepPen === 0)
+        ? 'warn'
+        : (aiRate <= 4.5 && aiDeepPen <= 8 ? 'warn' : 'err');
+    const aiCoreCount = aiCoreIssues.length + aiDeepIssues.length;
 
     // 2) Ритм и волна фраз (разброс длины + сбои ритма) — до 25
     let burstPen = 0;
@@ -1224,9 +1236,11 @@
       {
         id: 'ai',
         label: 'Следы ИИ и штампы',
-        sub: totalAuthorDashes >= 6 && authorDashRate > 14 ? `вкл. тире «—»: ${totalAuthorDashes}` : 'клише, глянец, тире ИИ',
+        sub: aiPunctIssues.length
+          ? `штампы ИИ + заметки по тире/3× (${aiPunctIssues.length}, макс. −6)`
+          : 'клише, психо-глянец, пунктуация ИИ',
         value: `${aiRate.toFixed(1)} / 1000`,
-        detail: `${aiTotalCount} шт.`,
+        detail: aiPunctIssues.length ? `${aiCoreCount} шт. · пунктуация: ${aiPunctIssues.length}` : `${aiCoreCount} шт.`,
         norm: '≤ 1.5 / 1000',
         status: aiStatus,
         penalty: aiPen,
