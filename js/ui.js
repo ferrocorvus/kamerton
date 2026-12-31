@@ -175,26 +175,28 @@
     if (!state.analysis) { el.dashboard.classList.add('hidden'); return; }
     el.dashboard.classList.remove('hidden');
     const { stats, issues } = state.analysis;
-    const wordsK = Math.max(stats.words / 1000, 0.25);
+    const rows = stats.diagnosticRows || [];
+    const localRisk = stats.aiRisk;
 
     const aiRisk = state.deepAiVerdict
-      ? Math.round(stats.aiRisk * 0.45 + state.deepAiVerdict.score * 0.55)
-      : stats.aiRisk;
+      ? Math.round(localRisk * 0.45 + state.deepAiVerdict.score * 0.55)
+      : localRisk;
     const liveliness = Math.max(0, 100 - aiRisk);
 
     const r = 32, circ = 2 * Math.PI * r;
     const offset = circ * (1 - liveliness / 100);
     let stCls = 'ok', stLabel = 'Живой текст', strokeCol = 'var(--ok-border)', title = 'Звучит как живой автор';
     if (aiRisk >= 55) { stCls = 'err'; stLabel = 'Заметен ИИ'; strokeCol = 'var(--err-border)'; title = 'Заметен «нейросетевой душок»'; }
-    else if (aiRisk >= 26) { stCls = 'warn'; stLabel = 'Есть следы'; strokeCol = 'var(--warn-border)'; title = 'Есть отдельные штампы / калька'; }
+    else if (aiRisk >= 26) { stCls = 'warn'; stLabel = 'Есть следы'; strokeCol = 'var(--warn-border)'; title = 'Есть отдельные штампы или калька'; }
 
-    const rhythmNote = stats.sentences < 8
-      ? 'Слишком короткий отрывок для оценки волны.'
-      : stats.burstiness >= 5.8
-        ? `Ритм живой (разброс ${stats.burstiness.toFixed(1)} — естественная волна).`
-        : stats.burstiness >= 4.4
-          ? `Ритм умеренный (разброс ${stats.burstiness.toFixed(1)}).`
-          : `Ритм монотонный (разброс ${stats.burstiness.toFixed(1)} — ровный «забор»).`;
+    const activePenRows = rows.filter(row => row.affectsScore && row.penalty > 0);
+    const penaltySummary = activePenRows.length
+      ? `Снято ${localRisk} из 100 б.: ` + activePenRows.map(row => `${row.label.toLowerCase()} (−${row.penalty})`).join(', ') + '.'
+      : 'Все показатели стиля и ритма в пределах нормы — штрафов нет.';
+
+    const autoNamesNote = stats.autoProperNames && stats.autoProperNames.length
+      ? ` Авто-защита имён: ${stats.autoProperNames.length}.`
+      : '';
 
     el.verdictRow.innerHTML = `
       <div class="ring-wrap" title="Индекс живости текста (100 — идеально живой текст)">
@@ -213,38 +215,60 @@
           <span class="status-chip ${stCls}">${stLabel} · риск ИИ ${aiRisk}%</span>
         </div>
         <p class="verdict-desc">
-          ${rhythmNote} Штампы ИИ: ${stats.aiRate === 0 ? 'нет' : stats.aiRate.toFixed(1) + '/1000 сл.'} · Канцелярит и стиль: ${stats.styleRate.toFixed(1)}/1000 сл. · Мусор: ${stats.noiseRate.toFixed(1)}/1000 сл.
-          <span style="color:var(--text-muted);">(Типографика, Ё и сноски на оценку ИИ не влияют.)</span>
+          ${escapeHtml(penaltySummary)}
+          <span style="color:var(--text-muted);">${escapeHtml(autoNamesNote)} Нажмите на любую строку таблицы ниже, чтобы отфильтровать находки.</span>
         </p>
         ${state.deepAiVerdict ? `
-          <div class="verdict-ai-box"><strong>ИИ-аудит (${state.api.model} · риск ${state.deepAiVerdict.score}%):</strong> ${escapeHtml(state.deepAiVerdict.summary)}</div>
+          <div class="verdict-ai-box"><strong>ИИ-аудит (${escapeHtml(state.api.model)} · риск ${state.deepAiVerdict.score}%):</strong> ${escapeHtml(state.deepAiVerdict.summary)} <span style="color:var(--text-muted);">(Итоговый риск = 45% локальный + 55% ИИ-аудит.)</span></div>
         ` : ''}
       </div>
     `;
 
-    const aiC = issues.filter(i => i.category === 'ai').length / wordsK;
-    const stC = issues.filter(i => i.category === 'style' || i.category === 'calque').length / wordsK;
-    const nsC = issues.filter(i => i.category === 'noise').length / wordsK;
-    const ttC = issues.filter(i => i.category === 'tautology').length / wordsK;
-    const tcE = issues.filter(i => (i.category === 'tech' || i.category === 'glossary') && i.severity === 'error').length;
+    const allCatsCount = Object.keys(CATEGORIES).length;
+    const isRowFocused = (row) => {
+      if (state.activeCategories.size === allCatsCount) return false;
+      return row.cats.length === state.activeCategories.size && row.cats.every(c => state.activeCategories.has(c));
+    };
 
-    const cards = [
-      { l: 'Следы ИИ', v: aiC.toFixed(1), s: '/ 1000 сл.', lv: aiC <= 2 ? 'ok' : aiC <= 5 ? 'warn' : 'err' },
-      { l: 'Стиль и калька', v: stC.toFixed(1), s: '/ 1000 сл.', lv: stC <= 3 ? 'ok' : stC <= 7 ? 'warn' : 'err' },
-      { l: 'Мусор и фильтры', v: nsC.toFixed(1), s: '/ 1000 сл.', lv: nsC <= 10 ? 'ok' : nsC <= 20 ? 'warn' : 'err' },
-      { l: 'Повторы и фокус', v: ttC.toFixed(1), s: '/ 1000 сл.', lv: ttC <= 6 ? 'ok' : ttC <= 13 ? 'warn' : 'err' },
-      { l: 'Типографика / лор', v: String(tcE), s: 'ошибок', lv: tcE === 0 ? 'ok' : tcE <= 3 ? 'warn' : 'err' }
-    ];
+    const statusBadge = (row) => {
+      if (!row.affectsScore) {
+        if (row.status === 'ok') return `<span class="lab-badge ok">Чисто</span>`;
+        return `<span class="lab-badge ${row.status}">Поправить</span>`;
+      }
+      if (row.penalty === 0) return `<span class="lab-badge ok">Норма</span>`;
+      const lbl = row.status === 'err' ? 'Критично' : 'Выше нормы';
+      return `<span class="lab-badge ${row.status}">${lbl} <b>−${row.penalty}</b></span>`;
+    };
 
-    el.metricsStrip.innerHTML = cards.map(c => `
-      <div class="m-card">
-        <span class="m-label">${c.l}</span>
-        <div class="m-val-row">
-          <span class="m-val"><span class="dot ${c.lv}"></span>${c.v}</span>
-          <span class="m-sub">${c.s}</span>
-        </div>
-      </div>
-    `).join('');
+    el.metricsStrip.className = 'lab-table-wrap';
+    el.metricsStrip.innerHTML = `
+      <table class="lab-table" aria-label="Сводка диагностики текста">
+        <thead>
+          <tr>
+            <th>Критерий</th>
+            <th>Ваш текст</th>
+            <th class="col-norm">Норма</th>
+            <th class="col-status">Статус</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map(row => `
+            <tr class="lab-row${row.affectsScore ? '' : ' lab-row-tech'}${isRowFocused(row) ? ' focused' : ''}" data-row-cats="${row.cats.join(',')}">
+              <td class="cell-crit">
+                <div class="crit-name"><span class="dot ${row.status}"></span>${escapeHtml(row.label)}</div>
+                <div class="crit-sub">${escapeHtml(row.sub)}</div>
+              </td>
+              <td class="cell-val">
+                <div class="val-main">${escapeHtml(row.value)}</div>
+                <div class="val-sub">${escapeHtml(row.detail)} <span class="norm-inline">· норма ${escapeHtml(row.norm)}</span></div>
+              </td>
+              <td class="col-norm cell-norm">${escapeHtml(row.norm)}</td>
+              <td class="col-status cell-status">${statusBadge(row)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
 
     el.categoryPills.innerHTML = Object.entries(CATEGORIES).map(([k, m]) => {
       const cnt = issues.filter(i => i.category === k).length;
@@ -804,6 +828,23 @@
   el.btnTheme.addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
 
   // Filters, paper, issue list, rhythm chart, bottom sheet
+  el.metricsStrip.addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-row-cats]');
+    if (!tr) return;
+    const cats = tr.dataset.rowCats.split(',').filter(Boolean);
+    const allCats = Object.keys(CATEGORIES);
+    const alreadyFocused = state.activeCategories.size === cats.length && cats.every(c => state.activeCategories.has(c));
+    if (alreadyFocused) {
+      state.activeCategories = new Set(allCats);
+      showToast('Фильтр сброшен: показаны все категории');
+    } else {
+      state.activeCategories = new Set(cats);
+      const name = tr.querySelector('.crit-name')?.textContent?.trim() || 'Фильтр';
+      showToast(`Фильтр: ${name}`);
+    }
+    renderDashboard(); renderChapterPaper(); renderIssueList();
+  });
+
   el.categoryPills.addEventListener('click', (e) => {
     const b = e.target.closest('[data-cat]'); if (!b) return;
     const k = b.dataset.cat;

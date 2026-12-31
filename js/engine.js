@@ -623,6 +623,10 @@
 
 
     const grayNoiseHist = [], sceneWarmth = new Map(), dashPunchlines = [], donorCounts = new Map(), stemWin = new Map(), litHits = [], dramaticTagHist = [];
+    const authorDashParas = [], ruleOfThreeHits = [];
+    let totalAuthorDashes = 0;
+    // Паттерн «правила трёх» (три однородных определения/абстракции подряд: «X, Y и Z»)
+    const RULE_OF_THREE_RE = /([а-яёА-ЯЁ]{4,}(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ым|им|ом|ем|ую|юю|ых|их|ыми|ими|ость|ости|остью|ение|ения|ание|ания|ство|ства)),\s+([а-яё]{4,}(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ым|им|ом|ем|ую|юю|ых|их|ыми|ими|ость|ости|остью|ение|ения|ание|ания|ство|ства))\s+и\s+([а-яё]{4,}(?:ый|ий|ой|ая|яя|ое|ее|ые|ие|ого|его|ому|ему|ым|им|ом|ем|ую|юю|ых|их|ыми|ими|ость|ости|остью|ение|ения|ание|ания|ство|ства))/gi;
     let prevSentStems = new Map();
 
     for (let bIdx = 0; bIdx < bodyParas.length; bIdx++) {
@@ -768,6 +772,60 @@
       if (!isDlgPara) {
         const pm = text.match(/\s[—–]\s+([а-яёА-ЯЁ*]+(?:\s+[а-яёА-ЯЁ*]+){0,4}[.!?…])\s*$/);
         if (pm) dashPunchlines.push({ start: base + pm.index, end: base + text.length, paraIdx: p.index, text: pm[0].trim() });
+      }
+
+      // Радар пунктуации ИИ (blader/humanizer): авторское тире «—» строго вне диалогов + «правило трёх»
+      const paraAuthorDashes = [];
+      for (const sp of p.spans) {
+        if (sp.type !== 'narration') continue;
+        const seg = text.slice(sp.start, sp.end);
+        const adRe = /\s[—–]\s/g;
+        let adm;
+        while ((adm = adRe.exec(seg)) !== null) {
+          paraAuthorDashes.push({
+            start: base + sp.start + adm.index + 1,
+            end: base + sp.start + adm.index + 2,
+            paraIdx: p.index,
+            text: seg[adm.index + 1]
+          });
+        }
+        // «Правило трёх» в авторском повествовании
+        let r3m;
+        RULE_OF_THREE_RE.lastIndex = 0;
+        while ((r3m = RULE_OF_THREE_RE.exec(seg)) !== null) {
+          ruleOfThreeHits.push({
+            bIdx,
+            paraIdx: p.index,
+            start: base + sp.start + r3m.index,
+            end: base + sp.start + r3m.index + r3m[0].length,
+            text: r3m[0]
+          });
+        }
+      }
+      if (paraAuthorDashes.length > 0) {
+        totalAuthorDashes += paraAuthorDashes.length;
+        authorDashParas.push({ bIdx, paraIdx: p.index, dashes: paraAuthorDashes });
+        // Проверка перегруза авторским тире внутри одного предложения (3+ тире в одной фразе)
+        for (const s of sents) {
+          const sAbsStart = base + s.start, sAbsEnd = base + s.end;
+          const inSent = paraAuthorDashes.filter(d => d.start >= sAbsStart && d.end <= sAbsEnd);
+          if (inSent.length >= 3) {
+            addIssue({
+              category: 'ai',
+              severity: 'warn',
+              isParaLevel: true,
+              paraIdx: p.index,
+              start: base,
+              end: base + text.length,
+              badge: `Тире в фразе (${inSent.length}×)`,
+              shortTitle: `Перегруз авторского тире (${inSent.length}× в фразе)`,
+              text: s.text,
+              reason: `В одном предложении ${inSent.length} авторских тире «—» — частый пунктуационный тик нейросетей.`,
+              suggest: 'Часть тире замените запятыми, скобками или разбейте фразу на две.'
+            });
+            break;
+          }
+        }
       }
 
       if (preset.donor_code_overuse && Array.isArray(preset.donor_code_overuse.words)) {
@@ -997,6 +1055,65 @@
       for (const h of dashPunchlines) addIssue({ category: 'rhythm', severity: 'warn', shortTitle: 'Перебор «тире-панчлайнов»', start: h.start, end: h.end, paraIdx: h.paraIdx, text: h.text, reason: `Частые драматичные концовки абзацев через тире (${dashPunchlines.length} шт.).`, suggest: 'Сделайте часть концовок спокойнее.' });
     }
 
+    // Кластерный радар авторского тире «—» (не трогает диалоги!)
+    const authorDashRate = totalAuthorDashes / wordsK;
+    const flaggedDashParas = new Set();
+    // 3+ абзаца подряд с авторскими тире
+    let dashStreak = [];
+    for (let i = 0; i < authorDashParas.length; i++) {
+      const cur = authorDashParas[i];
+      if (!dashStreak.length || cur.bIdx === dashStreak[dashStreak.length - 1].bIdx + 1) {
+        dashStreak.push(cur);
+      } else {
+        if (dashStreak.length >= 3) dashStreak.forEach(x => flaggedDashParas.add(x.paraIdx));
+        dashStreak = [cur];
+      }
+    }
+    if (dashStreak.length >= 3) dashStreak.forEach(x => flaggedDashParas.add(x.paraIdx));
+
+    if (totalAuthorDashes >= 6 && authorDashRate > 14) {
+      for (const item of authorDashParas) {
+        if (item.dashes.length >= 2) flaggedDashParas.add(item.paraIdx);
+      }
+    }
+    if (flaggedDashParas.size > 0) {
+      for (const item of authorDashParas) {
+        if (!flaggedDashParas.has(item.paraIdx)) continue;
+        const pObj = paragraphs[item.paraIdx];
+        addIssue({
+          category: 'ai',
+          severity: 'warn',
+          isParaLevel: true,
+          paraIdx: item.paraIdx,
+          start: pObj.start,
+          end: pObj.end,
+          badge: `Авторское тире (${item.dashes.length}×)`,
+          shortTitle: 'Кластер авторского тире «—» (маркер ИИ)',
+          text: pObj.text.slice(0, 120) + (pObj.text.length > 120 ? '…' : ''),
+          reason: `Повышенная плотность авторского тире «—» вне диалогов (${totalAuthorDashes} шт., ${authorDashRate.toFixed(1)}/1000 сл.) или серия абзацев подряд с тире.`,
+          suggest: 'Разнообразьте пунктуацию (запятые, двоеточие, точка) — тире диалогов не затрагиваются.'
+        });
+      }
+    }
+
+    // Кластерный радар «Правила трёх» (X, Y и Z)
+    const r3Rate = ruleOfThreeHits.length / wordsK;
+    if ((ruleOfThreeHits.length >= 3 && r3Rate > 3.5) || ruleOfThreeHits.some((h, i) => i > 0 && h.bIdx - ruleOfThreeHits[i - 1].bIdx <= 1)) {
+      for (const h of ruleOfThreeHits) {
+        addIssue({
+          category: 'ai',
+          severity: 'info',
+          shortTitle: '«Правило трёх» (приём ИИ)',
+          start: h.start,
+          end: h.end,
+          paraIdx: h.paraIdx,
+          text: h.text,
+          reason: `Частые тройные перечисления однородных слов (${ruleOfThreeHits.length} шт. в тексте) — характерный ритмический шаблон ИИ.`,
+          suggest: 'Часть троек сократите до двух точных деталей или перестройте фразу.'
+        });
+      }
+    }
+
     const maxD = (preset.donor_code_overuse && preset.donor_code_overuse.max_per_chapter) || 2;
     for (const [dw, hits] of donorCounts.entries()) {
       if (hits.length > maxD) {
@@ -1042,28 +1159,150 @@
       }
     }
 
-    // Sentence metrics & Liveliness Index (100 = live human text, 0 = robotic AI)
+    // Sentence metrics & Transparent Synchronized Lab Report (Приоритет 2, Шаг 2.3)
     const lens = allSentenceMeta.map(x => x.wordCount);
     const avgLen = lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0;
     const variance = lens.length ? lens.reduce((acc, v) => acc + Math.pow(v - avgLen, 2), 0) / lens.length : 0;
     const burstiness = Math.sqrt(variance);
 
-    const aiRate = issues.filter(i => i.category === 'ai').length / wordsK;
-    const aiDeepRate = issues.filter(i => i.category === 'ai_deep').length / wordsK;
-    const styleRate = issues.filter(i => i.category === 'style').length / wordsK;
-    const noiseRate = issues.filter(i => i.category === 'noise').length / wordsK;
-    const calqueRate = issues.filter(i => i.category === 'calque' && i.severity !== 'info').length / wordsK;
+    const aiWarnIssues = issues.filter(i => i.category === 'ai' && i.severity !== 'info');
+    const aiInfoIssues = issues.filter(i => i.category === 'ai' && i.severity === 'info');
+    const aiDeepIssues = issues.filter(i => i.category === 'ai_deep');
+    const styleCalqueIssues = issues.filter(i => (i.category === 'style' || i.category === 'calque') && i.severity !== 'info');
+    const noiseIssues = issues.filter(i => i.category === 'noise');
+    const tautWarnIssues = issues.filter(i => i.category === 'tautology' && i.severity !== 'info');
+    const tautInfoCount = issues.filter(i => i.category === 'tautology' && i.severity === 'info').length;
     const rhythmWarns = issues.filter(i => i.category === 'rhythm' && i.severity !== 'info').length;
+    const techGlossaryErrors = issues.filter(i => (i.category === 'tech' || i.category === 'glossary') && i.severity === 'error').length;
 
-    let penalty = 0;
-    penalty += Math.min(35, aiRate * 7);
-    penalty += Math.min(25, aiDeepRate * 6);
-    penalty += Math.min(16, (rhythmWarns / wordsK) * 4.5);
-    penalty += Math.min(12, Math.max(0, (noiseRate - 6) * 0.9));
-    penalty += Math.min(12, (calqueRate + styleRate * 0.5) * 3);
-    if (lens.length >= 15 && burstiness < 4.2) penalty += 16;
-    else if (lens.length >= 15 && burstiness < 5.4) penalty += 7;
-    const aiRisk = Math.round(Math.min(100, Math.max(0, penalty)));
+    const aiEffCount = aiWarnIssues.length + aiInfoIssues.length * 0.4;
+    const aiRate = aiEffCount / wordsK;
+    const aiDeepRate = aiDeepIssues.length / wordsK;
+    const styleRate = issues.filter(i => i.category === 'style').length / wordsK;
+    const calqueRate = issues.filter(i => i.category === 'calque' && i.severity !== 'info').length / wordsK;
+    const styleCalqueRate = styleCalqueIssues.length / wordsK;
+    const noiseRate = noiseIssues.length / wordsK;
+    const tautRate = tautWarnIssues.length / wordsK;
+    const rhythmWarnRate = rhythmWarns / wordsK;
+
+    // 1) Следы ИИ (штампы, психо-глянец, пунктуация ИИ + Слой 2) — до 35 (и до +25 за Слой 2)
+    const aiLocalPen = aiRate > 1.5 ? Math.min(35, Math.round((aiRate - 1.5) * 6.5)) : 0;
+    const aiDeepPen = aiDeepIssues.length > 0 ? Math.min(25, Math.round(aiDeepRate * 6)) : 0;
+    const aiPen = aiLocalPen + aiDeepPen;
+    const aiStatus = aiPen === 0 ? 'ok' : (aiRate <= 4.5 && aiDeepPen <= 8 ? 'warn' : 'err');
+    const aiTotalCount = aiWarnIssues.length + aiInfoIssues.length + aiDeepIssues.length;
+
+    // 2) Ритм и волна фраз (разброс длины + сбои ритма) — до 25
+    let burstPen = 0;
+    if (lens.length >= 12) {
+      if (burstiness < 4.2) burstPen = 14;
+      else if (burstiness < 5.4) burstPen = 6;
+    }
+    const rhythmIssuesPen = rhythmWarnRate > 2.0 ? Math.min(11, Math.round((rhythmWarnRate - 2.0) * 3.5)) : 0;
+    const rhythmPen = Math.min(25, burstPen + rhythmIssuesPen);
+    const rhythmStatus = rhythmPen === 0 ? 'ok' : (rhythmPen <= 10 ? 'warn' : 'err');
+    const rhythmVal = lens.length < 8
+      ? `мало фраз (${lens.length})`
+      : `разброс ${burstiness.toFixed(1)}${rhythmWarns ? ` · ${rhythmWarns} сб.` : ''}`;
+
+    // 3) Стиль, канцелярит и калька — до 18
+    const stylePen = styleCalqueRate > 3.0 ? Math.min(18, Math.round((styleCalqueRate - 3.0) * 3.0)) : 0;
+    const styleStatus = stylePen === 0 ? 'ok' : (styleCalqueRate <= 7.0 ? 'warn' : 'err');
+
+    // 4) Мусор, фильтры и жесты — до 12
+    const noisePen = noiseRate > 8.0 ? Math.min(12, Math.round((noiseRate - 8.0) * 1.1)) : 0;
+    const noiseStatus = noisePen === 0 ? 'ok' : (noiseRate <= 16.0 ? 'warn' : 'err');
+
+    // 5) Повторы и местоимения — до 10
+    const tautPen = tautRate > 5.0 ? Math.min(10, Math.round((tautRate - 5.0) * 1.5)) : 0;
+    const tautStatus = tautPen === 0 ? 'ok' : (tautRate <= 11.0 ? 'warn' : 'err');
+
+    // 6) Типографика, Ё, мат и лор — НЕ штрафует индекс живости (отдельная техпроверка)
+    const techStatus = techGlossaryErrors === 0 ? 'ok' : (techGlossaryErrors <= 3 ? 'warn' : 'err');
+
+    const diagnosticRows = [
+      {
+        id: 'ai',
+        label: 'Следы ИИ и штампы',
+        sub: totalAuthorDashes >= 6 && authorDashRate > 14 ? `вкл. тире «—»: ${totalAuthorDashes}` : 'клише, глянец, тире ИИ',
+        value: `${aiRate.toFixed(1)} / 1000`,
+        detail: `${aiTotalCount} шт.`,
+        norm: '≤ 1.5 / 1000',
+        status: aiStatus,
+        penalty: aiPen,
+        maxPenalty: 35,
+        affectsScore: true,
+        cats: aiDeepIssues.length ? ['ai', 'ai_deep'] : ['ai']
+      },
+      {
+        id: 'rhythm',
+        label: 'Ритм и волна фраз',
+        sub: 'разброс длины, деепричастия, анафора',
+        value: rhythmVal,
+        detail: lens.length >= 8 ? `средн. ${avgLen.toFixed(1)} сл.` : 'нужно ≥ 8 фраз',
+        norm: '≥ 5.4 · ≤ 2 сб./1000',
+        status: rhythmStatus,
+        penalty: rhythmPen,
+        maxPenalty: 25,
+        affectsScore: true,
+        cats: ['rhythm']
+      },
+      {
+        id: 'style',
+        label: modeCfg.enableCalque ? 'Стиль, канцелярит и калька' : 'Канцелярит и стиль',
+        sub: modeCfg.enableCalque ? 'канцелярит, бульварщина, калька' : 'канцелярит, штампы, атрибуция',
+        value: `${styleCalqueRate.toFixed(1)} / 1000`,
+        detail: `${styleCalqueIssues.length} шт.`,
+        norm: '≤ 3.0 / 1000',
+        status: styleStatus,
+        penalty: stylePen,
+        maxPenalty: 18,
+        affectsScore: true,
+        cats: modeCfg.enableCalque ? ['style', 'calque'] : ['style']
+      },
+      {
+        id: 'noise',
+        label: 'Мусор, фильтры и жесты',
+        sub: 'серый шум, фильтры, беспокойное тело',
+        value: `${noiseRate.toFixed(1)} / 1000`,
+        detail: `${noiseIssues.length} шт.`,
+        norm: '≤ 8.0 / 1000',
+        status: noiseStatus,
+        penalty: noisePen,
+        maxPenalty: 12,
+        affectsScore: true,
+        cats: ['noise']
+      },
+      {
+        id: 'tautology',
+        label: 'Повторы и местоимения',
+        sub: tautInfoCount ? `ближние, фокус (+${tautInfoCount} магнитов)` : 'ближние повторы, фокус, ярлыки',
+        value: `${tautRate.toFixed(1)} / 1000`,
+        detail: `${tautWarnIssues.length} шт.`,
+        norm: '≤ 5.0 / 1000',
+        status: tautStatus,
+        penalty: tautPen,
+        maxPenalty: 10,
+        affectsScore: true,
+        cats: ['tautology']
+      },
+      {
+        id: 'tech',
+        label: 'Типографика, Ё, мат и лор',
+        sub: 'не снижает индекс живости',
+        value: techGlossaryErrors === 0 ? 'Чисто' : `${techGlossaryErrors} ош.`,
+        detail: 'техпроверка',
+        norm: '0 ошибок',
+        status: techStatus,
+        penalty: 0,
+        maxPenalty: 0,
+        affectsScore: false,
+        cats: ['tech', 'glossary']
+      }
+    ];
+
+    const totalPenalty = diagnosticRows.reduce((acc, row) => acc + (row.affectsScore ? row.penalty : 0), 0);
+    const aiRisk = Math.round(Math.min(100, Math.max(0, totalPenalty)));
 
     const sevRank = { error: 0, warn: 1, info: 2 };
     issues.sort((a, b) => a.start - b.start || sevRank[a.severity] - sevRank[b.severity]);
@@ -1077,6 +1316,8 @@
         medPct: lens.length ? Math.round((lens.filter(n => n >= 5 && n <= 24).length / lens.length) * 100) : 0,
         longPct: lens.length ? Math.round((lens.filter(n => n >= 25).length / lens.length) * 100) : 0,
         aiRisk, aiRate, styleRate, noiseRate, calqueRate, rhythmWarns,
+        totalAuthorDashes, authorDashRate, ruleOfThreeCount: ruleOfThreeHits.length,
+        diagnosticRows,
         autoProperNames: autoProper.names
       }
     };
