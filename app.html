@@ -28,6 +28,9 @@
         <span id="apiDot" class="api-dot"></span>
         <span>ИИ-API</span>
       </button>
+      <button id="btnHelpModal" class="btn btn-icon" title="Справка: режимы, нормы и расчёт баллов" aria-label="Справка">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </button>
       <button id="btnTheme" class="btn btn-icon" title="Сменить тему" aria-label="Сменить тему">
         <svg id="iconSun" class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         <svg id="iconMoon" class="ic hidden" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -54,9 +57,12 @@
         </button>
         <div class="menu-sep"></div>
         <div class="menu-label">Параметры текста</div>
-        <button id="menuPovToggle" class="menu-item">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          <span id="menuPovLabel">Лицо: 3-е (он / она)</span>
+        <button id="menuPovToggle" class="menu-item menu-item-col">
+          <div class="menu-item-main">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span id="menuPovLabel">Лицо: 3-е (он / она)</span>
+          </div>
+          <span id="menuPovSub" class="menu-sub">Ловит «онканье» и «онаканье» (он/его/она/её)</span>
         </button>
         <button id="menuSiteStd" class="menu-item">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
@@ -70,6 +76,10 @@
         <button id="menuOpenPresets" class="menu-item">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           Мои пресеты и глоссарии
+        </button>
+        <button id="menuOpenHelp" class="menu-item">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          Справка и расшифровка баллов
         </button>
       </div>
     </div>
@@ -88,10 +98,18 @@
       </div>
 
       <div class="mode-right">
+        <button id="btnPovPill" class="preset-pill-btn" title="Переключить лицо повествования (влияет на проверку повторов местоимений)">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span id="activePovPillLabel">3-е лицо</span>
+        </button>
         <button id="btnPresets" class="preset-pill-btn" title="Подключить глоссарий книги или личный пресет">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
           <span id="activePresetLabel">Глоссарий: Стандарт</span>
         </button>
+      </div>
+      <div id="modeHintBar" class="mode-hint-bar">
+        <span id="modeHintText"></span>
+        <button id="btnInlineHelp" class="link-btn" type="button">Подробнее →</button>
       </div>
     </section>
 
@@ -325,6 +343,90 @@
           <button id="btnCancelApi" class="btn btn-sm">Отмена</button>
           <button id="btnSaveApi" class="btn btn-primary btn-sm">Сохранить</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: HELP & SCORE EXPLANATION (Шаг 2.4) -->
+  <div id="helpModal" class="modal-backdrop">
+    <div class="modal help-modal">
+      <div class="modal-head">
+        <h2>Справка: режимы, нормы и баллы</h2>
+        <button id="btnCloseHelp" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="help-section">
+          <h3 class="help-h">1. Как считается «Индекс живости» (0–100)</h3>
+          <p class="help-p">
+            «Камертон» не гадает проценты на кофейной гуще — индекс складывается прозрачно из <b>100 баллов минус штрафы</b> по пяти строкам таблицы-сводки. Если показатель в норме, штраф равен <b>0</b>.
+          </p>
+          <div class="help-grid">
+            <div class="help-card">
+              <div class="help-card-top"><strong>Следы ИИ и штампы</strong><span class="help-cap">до −35 б.</span></div>
+              <p>Нейроклише («в воздухе повисло», «не просто X, а Y»), психо-глянец и нейро-литературщина. Норма — до <b>1.5 на 1000 слов</b>. За перебор авторских тире «—» и «правило трёх» стоит мягкий потолок — не больше <b>−6 б.</b>, чтобы не штрафовать живой русский синтаксис.</p>
+            </div>
+            <div class="help-card">
+              <div class="help-card-top"><strong>Ритм и волна фраз</strong><span class="help-cap">до −25 б.</span></div>
+              <p><b>Разброс длины предложений</b> (норма ≥ <b>5.4</b>): живой текст чередует короткие и длинные фразы, а машинный часто идёт ровным «забором». Также учитываются перегруз деепричастиями и анафора (норма ≤ 2 сбоя на 1000 слов).</p>
+            </div>
+            <div class="help-card">
+              <div class="help-card-top"><strong>Стиль, канцелярит и калька</strong><span class="help-cap">до −18 б.</span></div>
+              <p>Офисный канцелярит («принял решение», «является»), бульварные штампы, анахронизмы и английская калька (в режимах перевода и фэнтези). Норма — до <b>3.0 на 1000 слов</b>.</p>
+            </div>
+            <div class="help-card">
+              <div class="help-card-top"><strong>Мусор, фильтры и жесты</strong><span class="help-cap">до −12 б.</span></div>
+              <p>Слова-паразиты в авторской речи («просто», «вдруг», «на самом деле»), глаголы-фильтры («увидел», «почувствовал») и «беспокойное тело» (частые кивки/вздохи). Норма — до <b>8.0 на 1000 слов</b>.</p>
+            </div>
+            <div class="help-card">
+              <div class="help-card-top"><strong>Повторы и местоимения</strong><span class="help-cap">до −10 б.</span></div>
+              <p>Ближние повторы однокоренных слов в соседних фразах, серые ярлыки («парень», «блондин») и перегруз местоимениями. Имена собственные защищены автоматически. Норма — до <b>5.0 на 1000 слов</b>.</p>
+            </div>
+            <div class="help-card help-card-ok">
+              <div class="help-card-top"><strong>Типографика, Ё, мат и лор</strong><span class="help-cap">0 штрафа</span></div>
+              <p>Дефисы вместо длинного тире, прямые кавычки, пропущенная «ё», мат, непарные сноски и термины глоссария — это техническая вычитка. Она <b>никогда не снижает</b> индекс живости.</p>
+            </div>
+          </div>
+          <div class="detail-hint">
+            <b>Если запущен ИИ-аудит (Слой 2):</b> итоговый риск ИИ объединяет локальную проверку (45%) и оценку нейросети (55%). Любую строку таблицы-сводки можно нажать, чтобы отфильтровать только её находки.
+          </div>
+        </div>
+
+        <div class="help-section">
+          <h3 class="help-h">2. Чем отличаются 4 режима проверки</h3>
+          <div id="helpModesList" class="help-list"></div>
+        </div>
+
+        <div class="help-section">
+          <h3 class="help-h">3. Лицо повествования и настройки в «•••»</h3>
+          <div class="help-list">
+            <div class="help-item">
+              <strong>3-е лицо (он / она) ↔ 1-е лицо (я / меня)</strong>
+              <p>Переключает контроль перегруза местоимениями в авторской речи (в диалогах не срабатывает). В <b>3-м лице</b> ловится «онканье / онаканье» (4+ «он/его/она/её» в абзаце), в <b>1-м лице</b> — «яканье» (4+ «я/меня/мне/мой»). Также передаётся ИИ при подборе живых вариантов.</p>
+            </div>
+            <div class="help-item">
+              <strong>Мат (3 режима в меню «•••»)</strong>
+              <p><b>Со звёздочкой (*)</b> — стандарт площадок: ловит открытый мат, битые корни («блдский», «ебнать»), лишние «*» и звёздочку на согласной, но пропускает аккуратную маскировку одной гласной («х*й», «бл*дский»). <b>Запрещён</b> — подсвечивает любой мат. <b>Не проверять</b> — отключает проверку.</p>
+            </div>
+            <div class="help-item">
+              <strong>Авто-защита имён и «Мои пресеты»</strong>
+              <p>Движок сам определяет имена героев, фамилии и города с Заглавной буквы внутри предложений, чтобы радар повторов не шумел на них даже без глоссария. Если нужны свои правила лора и запрещённые термины — подключите глоссарий через кнопку «Глоссарий / Пресет».</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="help-section">
+          <h3 class="help-h">4. Что означают цвета подчёркиваний</h3>
+          <div class="help-legend">
+            <div class="help-leg-row"><mark class="hl hl-error">Красное</mark><span>Грубые штампы ИИ, прямая калька, ошибки типографики/Ё/мата и запреты глоссария.</span></div>
+            <div class="help-leg-row"><mark class="hl hl-warn">Жёлтое</mark><span>Канцелярит, фильтры, ближние повторы, лишние притяжательные и сбои ритма.</span></div>
+            <div class="help-leg-row"><mark class="hl hl-info">Синий пунктир</mark><span>Мягкие советы: слова-магниты, омонимы «ё» («все/всё»), частое тире и «правило трёх».</span></div>
+            <div class="help-leg-row"><mark class="hl hl-ai_deep">Фиолетовый пунктир</mark><span>Глубокие смысловые замечания от подключённой нейросети (кнопка «ИИ-аудит»).</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span style="font-size:12px;color:var(--text-muted);">Локальная проверка (Слой 1) работает бесплатно и прямо в вашем браузере.</span>
+        <button id="btnOkHelp" class="btn btn-primary btn-sm">Понятно</button>
       </div>
     </div>
   </div>
