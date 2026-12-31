@@ -31,6 +31,7 @@
       <button id="btnHelpModal" class="btn btn-icon" title="Справка: режимы, нормы и расчёт баллов" aria-label="Справка">
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       </button>
+      <button id="btnReaderSettings" class="btn btn-sm" title="Шрифт, выравнивание и бумага" aria-label="Настройки чтения">Аа</button>
       <button id="btnTheme" class="btn btn-icon" title="Сменить тему" aria-label="Сменить тему">
         <svg id="iconSun" class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         <svg id="iconMoon" class="ic hidden" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -39,13 +40,37 @@
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
       </button>
 
+      <!-- READER SETTINGS POPOVER (Аа) -->
+      <div id="readerPopover" class="menu-popover reader-popover">
+        <div class="menu-label">Размер шрифта</div>
+        <div class="reader-row">
+          <button id="btnFontDec" class="btn btn-sm" type="button">A−</button>
+          <span id="readerFontLabel" class="reader-val">16.5 px</span>
+          <button id="btnFontInc" class="btn btn-sm" type="button">A+</button>
+        </div>
+        <div class="menu-sep"></div>
+        <div class="menu-label">Выравнивание</div>
+        <div class="reader-seg">
+          <button class="btn btn-sm" data-align="left" type="button">По левому</button>
+          <button class="btn btn-sm" data-align="justify" type="button">По ширине</button>
+        </div>
+        <div class="menu-sep"></div>
+        <div class="menu-label">Цвет бумаги</div>
+        <div class="reader-themes">
+          <button class="theme-chip" data-rtheme="dark" type="button">Тёмная</button>
+          <button class="theme-chip" data-rtheme="light" type="button">Светлая</button>
+          <button class="theme-chip" data-rtheme="sepia" type="button">Сепия</button>
+          <button class="theme-chip" data-rtheme="contrast" type="button">Контраст</button>
+        </div>
+      </div>
+
       <!-- OVERFLOW MENU (...) -->
       <div id="menuPopover" class="menu-popover">
         <div class="menu-label">Файл</div>
         <label class="menu-item" style="cursor:pointer;">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           Открыть .txt / .md / .fb2 / .docx
-          <input id="fileInput" type="file" accept=".txt,.md,.fb2,.docx" style="display:none;" />
+          <input id="fileInput" type="file" style="display:none;" />
         </label>
         <button id="menuCopy" class="menu-item">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -158,6 +183,10 @@
         <button id="btnUndoFix" class="btn btn-sm hidden" type="button">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
           Отменить правку
+        </button>
+        <button id="btnSessionReport" class="btn btn-sm" type="button" title="Сравнить Было → Стало и скопировать отчёт">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span id="sessionReportBtnLabel">Отчёт по главе</span>
         </button>
       </div>
       <div id="metricsStrip" class="metrics-strip"></div>
@@ -438,6 +467,21 @@
       <div class="modal-foot">
         <span style="font-size:12px;color:var(--text-muted);">Локальная проверка (Слой 1) работает бесплатно и прямо в вашем браузере.</span>
         <button id="btnOkHelp" class="btn btn-primary btn-sm">Понятно</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SESSION REPORT (Отчёт о проделанной работе) -->
+  <div id="reportModal" class="modal-backdrop">
+    <div class="modal" style="max-width:540px;">
+      <div class="modal-head">
+        <h2>Отчёт о проделанной работе</h2>
+        <button id="btnCloseReport" class="btn btn-sm">✕</button>
+      </div>
+      <div id="reportModalBody" class="modal-body"></div>
+      <div class="modal-foot">
+        <button id="btnCopyReport" class="btn btn-primary btn-sm" type="button">Скопировать отчёт (Markdown)</button>
+        <button id="btnOkReport" class="btn btn-sm" type="button">Закрыть</button>
       </div>
     </div>
   </div>
