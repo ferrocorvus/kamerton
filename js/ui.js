@@ -6,7 +6,7 @@
   'use strict';
 
   const { MODES, POV_MODES, PROVIDER_MODELS, DEFAULT_PRESETS, DEMO_TEXT, CATEGORIES, PROFANITY_MODES } = K.Dict;
-  const { escapeHtml, parseFb2Xml, extractDocxText } = K.Utils;
+  const { escapeHtml, decodeTextAuto, parseFb2Xml, extractDocxText } = K.Utils;
   const { analyzeText } = K.Engine;
 
   /* ==========================================================================
@@ -20,6 +20,7 @@
   const K_THEME = 'kamerton_theme_v2';
   const K_DRAFT = 'kamerton_draft_v2';
   const K_API = 'kamerton_api_v2';
+  const K_READER = 'kamerton_reader_v2';
 
   const state = {
     modeId: 'prose',
@@ -36,6 +37,8 @@
       models: { gemini: 'gemini-3.5-flash-lite', deepseek: 'deepseek-chat', openrouter: 'deepseek/deepseek-chat' }
     },
     undoStack: [],
+    reader: { fontSize: 16.5, align: 'left', theme: 'dark' },
+    session: null,
     text: '',
     analysis: null,
     activeTab: 'editor',
@@ -112,6 +115,8 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     btnApiModal: $('btnApiModal'), apiDot: $('apiDot'),
+    btnReaderSettings: $('btnReaderSettings'), readerPopover: $('readerPopover'),
+    btnFontDec: $('btnFontDec'), btnFontInc: $('btnFontInc'), readerFontLabel: $('readerFontLabel'),
     btnTheme: $('btnTheme'), iconSun: $('iconSun'), iconMoon: $('iconMoon'),
     btnMenu: $('btnMenu'), menuPopover: $('menuPopover'),
     fileInput: $('fileInput'), menuCopy: $('menuCopy'), menuDownload: $('menuDownload'),
@@ -130,6 +135,9 @@
     aiProgress: $('aiProgress'), aiProgressText: $('aiProgressText'), aiProgressFill: $('aiProgressFill'), btnCancelAi: $('btnCancelAi'),
     dashboard: $('dashboard'), verdictRow: $('verdictRow'), metricsStrip: $('metricsStrip'),
     autofixBar: $('autofixBar'), btnAutoFixTech: $('btnAutoFixTech'), autoFixLabel: $('autoFixLabel'), btnUndoFix: $('btnUndoFix'),
+    btnSessionReport: $('btnSessionReport'), sessionReportBtnLabel: $('sessionReportBtnLabel'),
+    reportModal: $('reportModal'), reportModalBody: $('reportModalBody'),
+    btnCloseReport: $('btnCloseReport'), btnCopyReport: $('btnCopyReport'), btnOkReport: $('btnOkReport'),
     categoryPills: $('categoryPills'), severityPills: $('severityPills'),
     viewEditor: $('viewEditor'), viewXray: $('viewXray'),
     sourceText: $('sourceText'), liveCounter: $('liveCounter'), chkMonoFont: $('chkMonoFont'),
@@ -228,9 +236,12 @@
     } else if (aiRisk > 0) {
       title = 'Звучит как живой автор';
     }
-    const penaltySummary = activePenRows.length
-      ? `Снято ${localRisk} из 100 б.: ` + activePenRows.map(row => `${row.label.toLowerCase()} (−${row.penalty})`).join(', ') + '.'
-      : 'Все показатели стиля и ритма в пределах нормы — штрафов нет.';
+    const localPart = activePenRows.length
+      ? `Локально снято ${localRisk} б.: ` + activePenRows.map(row => `${row.label.toLowerCase()} (−${row.penalty})`).join(', ') + '.'
+      : 'Локальная проверка: все показатели стиля и ритма в норме.';
+    const penaltySummary = state.deepAiVerdict
+      ? `${localPart} Итоговый балл объединяет локальную проверку (45%) и ИИ-аудит (55%).`
+      : localPart;
 
     const autoNamesNote = stats.autoProperNames && stats.autoProperNames.length
       ? ` Авто-защита имён: ${stats.autoProperNames.length}.`
@@ -270,23 +281,49 @@
     };
 
     const statusBadge = (row) => {
+      if (row.id === 'ai_deep_row') {
+        const lbl = row.status === 'ok' ? 'Живой' : row.status === 'warn' ? 'Есть правки' : 'Нейро-стиль';
+        return `<span class="lab-badge ${row.status}">${lbl}</span>`;
+      }
       if (!row.affectsScore) {
         if (row.status === 'ok') return `<span class="lab-badge ok">Чисто</span>`;
         return `<span class="lab-badge ${row.status}">Поправить</span>`;
       }
       if (row.penalty === 0) return `<span class="lab-badge ok">Норма</span>`;
-      if (row.status === 'ok') return `<span class="lab-badge ok">Норма <b>−${row.penalty}</b></span>`;
+      if (row.status === 'minor') return `<span class="lab-badge minor">Заметки <b>−${row.penalty}</b></span>`;
       const lbl = row.status === 'err' ? 'Критично' : 'Выше нормы';
       return `<span class="lab-badge ${row.status}">${lbl} <b>−${row.penalty}</b></span>`;
     };
 
+    const displayRows = [...rows];
+    if (state.deepAiVerdict) {
+      const ds = state.deepAiVerdict.score;
+      const dCnt = issues.filter(i => i.category === 'ai_deep').length;
+      displayRows.push({
+        id: 'ai_deep_row',
+        label: `ИИ-аудит (${state.api.model})`,
+        sub: 'смысловая проверка всей главы (55% веса в кольце)',
+        value: `риск ${ds}%`,
+        detail: `${dCnt} зам.`,
+        norm: '≤ 20%',
+        status: ds <= 20 ? 'ok' : ds <= 50 ? 'warn' : 'err',
+        penalty: 0,
+        affectsScore: false,
+        cats: ['ai_deep']
+      });
+    }
+
     const afCount = stats.autoFixCount || 0;
     const hasUndo = state.undoStack.length > 0;
+    const totalSessionFixes = state.session ? (state.session.autoFixed + state.session.manualFixes + state.session.aiFixes) : 0;
     if (el.autofixBar) {
-      el.autofixBar.classList.toggle('hidden', afCount === 0 && !hasUndo);
+      el.autofixBar.classList.remove('hidden');
       el.btnAutoFixTech.classList.toggle('hidden', afCount === 0);
       if (afCount > 0) el.autoFixLabel.textContent = `Починить типографику и Ё (${afCount})`;
       el.btnUndoFix.classList.toggle('hidden', !hasUndo);
+      if (el.sessionReportBtnLabel) {
+        el.sessionReportBtnLabel.textContent = totalSessionFixes > 0 ? `Отчёт (+${totalSessionFixes} испр.)` : 'Отчёт по главе';
+      }
     }
 
     el.metricsStrip.className = 'lab-table-wrap';
@@ -301,8 +338,8 @@
           </tr>
         </thead>
         <tbody>
-          ${rows.map(row => `
-            <tr class="lab-row${row.affectsScore ? '' : ' lab-row-tech'}${isRowFocused(row) ? ' focused' : ''}" data-row-cats="${row.cats.join(',')}">
+          ${displayRows.map(row => `
+            <tr class="lab-row${row.affectsScore ? '' : ' lab-row-tech'}${row.id === 'ai_deep_row' ? ' lab-row-ai' : ''}${isRowFocused(row) ? ' focused' : ''}" data-row-cats="${row.cats.join(',')}">
               <td class="cell-crit">
                 <div class="crit-name"><span class="dot ${row.status}"></span>${escapeHtml(row.label)}</div>
                 <div class="crit-sub">${escapeHtml(row.sub)}</div>
@@ -553,8 +590,8 @@
     box.querySelectorAll('[data-ai-idx]').forEach(b => b.addEventListener('click', () => {
       const v = (state.variantCache.get(iss.id) || [])[Number(b.dataset.aiIdx)];
       if (!v) return;
-      if (v.isFullPara && pObj) applyReplacement(pObj.start, pObj.end, v.text.replace(/\n+/g, ' '));
-      else applyReplacement(iss.start, iss.end, v.text);
+      if (v.isFullPara && pObj) applyReplacement(pObj.start, pObj.end, v.text.replace(/\n+/g, ' '), 'ai');
+      else applyReplacement(iss.start, iss.end, v.text, 'ai');
     }));
     const app = box.querySelector('.js-apply');
     if (app) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, box.querySelector('.js-repl-in').value));
@@ -565,7 +602,7 @@
     const cp = box.querySelector('.js-cancel-para');
     if (cp && pb) cp.addEventListener('click', () => pb.classList.add('hidden'));
     const ig = box.querySelector('.js-ignore');
-    if (ig) ig.addEventListener('click', () => { state.ignoredKeys.add(iss.key); state.selectedIssueId = null; closeBottomSheet(); runAnalysis(false); showToast('Находка скрыта'); });
+    if (ig) ig.addEventListener('click', () => { state.ignoredKeys.add(iss.key); if (state.session) state.session.ignored++; state.selectedIssueId = null; closeBottomSheet(); runAnalysis(false); showToast('Находка скрыта'); });
   }
 
   function renderActiveIssue() {
@@ -669,9 +706,13 @@
     if (state.undoStack.length > 20) state.undoStack.shift();
   }
 
-  function applyReplacement(start, end, repl) {
+  function applyReplacement(start, end, repl, source = 'manual') {
     const sy = window.scrollY;
     pushUndoSnapshot();
+    if (state.session) {
+      if (source === 'ai') state.session.aiFixes++;
+      else state.session.manualFixes++;
+    }
     const updated = el.sourceText.value.slice(0, start) + repl + el.sourceText.value.slice(end);
     el.sourceText.value = updated;
     state.text = updated;
@@ -696,6 +737,7 @@
     if (!nonOverlap.length) { showToast('Нет автоматических правок'); return; }
     const sy = window.scrollY;
     pushUndoSnapshot();
+    if (state.session) state.session.autoFixed += nonOverlap.length;
     let txt = el.sourceText.value;
     for (let i = nonOverlap.length - 1; i >= 0; i--) {
       const f = nonOverlap[i];
@@ -725,10 +767,27 @@
     showToast('Последняя правка отменена');
   }
 
+  function initSessionIfNeeded(analysis) {
+    if (state.session) return;
+    const { stats, issues } = analysis;
+    state.session = {
+      startedAt: new Date(),
+      initialWords: stats.words,
+      initialLiveliness: Math.max(0, 100 - stats.aiRisk),
+      initialTechErrors: stats.techGlossaryErrors || 0,
+      initialTotalIssues: issues.length,
+      autoFixed: 0,
+      manualFixes: 0,
+      aiFixes: 0,
+      ignored: 0
+    };
+  }
+
   function runAnalysis(switchXray = true) {
     state.text = el.sourceText.value;
     saveDraft();
     state.analysis = analyzeText(state.text, getMode(), getPreset(), state.opts, state.ignoredKeys, state.deepAiIssues);
+    initSessionIfNeeded(state.analysis);
     renderDashboard();
     renderChapterPaper();
     renderIssueList();
@@ -816,7 +875,7 @@
     el.apiSavedBadges.innerHTML = Object.entries(names).map(([id, label]) => {
       const has = Boolean(state.api.keys && state.api.keys[id]);
       const isAct = el.apiProviderSelect.value === id;
-      return `<span class="api-badge${has ? ' saved' : ''}${isAct ? ' current' : ''}">${label}: ${has ? 'ключ сохранён ✓' : 'нет ключа'}</span>`;
+      return `<button type="button" class="api-badge${has ? ' saved' : ''}${isAct ? ' current' : ''}" data-api-prov="${id}">${label}: ${has ? 'ключ сохранён ✓' : 'нет ключа'}</button>`;
     }).join('');
   }
   function fillModelSuggestions() {
@@ -875,11 +934,13 @@
   el.modeSegmented.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-mode]');
     if (!btn) return;
+    const hadAi = Boolean(state.deepAiVerdict);
     state.modeId = btn.dataset.mode;
+    state.deepAiIssues = []; state.deepAiVerdict = null;
     el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
     saveOpts(); syncMenuLabels();
     if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
-    showToast(`Режим: ${getMode().name}`);
+    showToast(hadAi ? `Режим: ${getMode().name} (ИИ-аудит сброшен под новый режим)` : `Режим: ${getMode().name}`);
   });
 
   el.tabEditor.addEventListener('click', () => setTab('editor'));
@@ -931,23 +992,26 @@
   if (el.helpModal) el.helpModal.addEventListener('click', (e) => { if (e.target === el.helpModal) closeHelpModal(); });
   el.verdictRow.addEventListener('click', (e) => { if (e.target.closest('.js-open-help')) openHelpModal(); });
 
-  // File import (.txt, .md, .fb2, .docx)
+  // File import (.txt, .md, .fb2 в UTF-8/Windows-1251, .docx)
   el.fileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     el.menuPopover.classList.remove('open');
     if (!file) return;
     try {
       const lower = file.name.toLowerCase();
+      const buf = await file.arrayBuffer();
       let extracted = '';
       if (lower.endsWith('.docx')) {
-        extracted = await extractDocxText(await file.arrayBuffer());
-      } else if (lower.endsWith('.fb2')) {
-        extracted = parseFb2Xml(await file.text());
+        extracted = await extractDocxText(buf);
+      } else if (lower.endsWith('.fb2') || lower.endsWith('.xml')) {
+        extracted = parseFb2Xml(decodeTextAuto(buf));
+      } else if (lower.endsWith('.txt') || lower.endsWith('.md') || !lower.includes('.')) {
+        extracted = decodeTextAuto(buf);
       } else {
-        extracted = await file.text();
+        throw new Error('Поддерживаются файлы .txt, .md, .fb2 и .docx');
       }
       el.sourceText.value = extracted;
-      state.ignoredKeys.clear(); state.undoStack = []; state.deepAiIssues = []; state.deepAiVerdict = null;
+      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null;
       updateLiveCounter(); runAnalysis(true);
       showToast(`Открыт файл: ${file.name}`);
     } catch (err) {
@@ -983,20 +1047,136 @@
   el.btnClearEditor.addEventListener('click', () => {
     if (el.sourceText.value.trim() && !confirm('Очистить текст?')) return;
     el.sourceText.value = ''; state.text = ''; state.analysis = null; state.selectedIssueId = null;
-    state.ignoredKeys.clear(); state.undoStack = []; state.deepAiIssues = []; state.deepAiVerdict = null;
+    state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null;
     try { localStorage.removeItem(K_DRAFT); } catch (e) {}
     updateLiveCounter(); renderDashboard(); setTab('editor');
   });
 
-  // Theme
+  // Theme & Reader Settings (Аа: шрифт, выравнивание, палитра бумаги)
   function applyTheme(t) {
-    document.documentElement.setAttribute('data-theme', t);
-    el.iconSun.classList.toggle('hidden', t !== 'dark');
-    el.iconMoon.classList.toggle('hidden', t === 'dark');
-    try { localStorage.setItem(K_THEME, t); } catch (e) {}
+    const valid = ['dark', 'light', 'sepia', 'contrast'].includes(t) ? t : 'dark';
+    document.documentElement.setAttribute('data-theme', valid);
+    state.reader.theme = valid;
+    const isDarkLike = valid === 'dark' || valid === 'contrast';
+    el.iconSun.classList.toggle('hidden', !isDarkLike);
+    el.iconMoon.classList.toggle('hidden', isDarkLike);
+    try { localStorage.setItem(K_THEME, valid); } catch (e) {}
+    syncReaderUi();
     if (state.analysis) requestAnimationFrame(renderRhythmChart);
   }
-  el.btnTheme.addEventListener('click', () => applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'));
+
+  function applyReaderSettings() {
+    const fs = Math.min(23, Math.max(13, Number(state.reader.fontSize) || 16.5));
+    const al = state.reader.align === 'justify' ? 'justify' : 'left';
+    state.reader.fontSize = fs;
+    state.reader.align = al;
+    document.documentElement.style.setProperty('--reader-font-size', fs + 'px');
+    document.documentElement.style.setProperty('--reader-text-align', al);
+    try { localStorage.setItem(K_READER, JSON.stringify(state.reader)); } catch (e) {}
+    syncReaderUi();
+  }
+
+  function syncReaderUi() {
+    if (el.readerFontLabel) el.readerFontLabel.textContent = `${state.reader.fontSize} px`;
+    if (el.readerPopover) {
+      el.readerPopover.querySelectorAll('[data-align]').forEach(b => b.classList.toggle('btn-primary', b.dataset.align === state.reader.align));
+      el.readerPopover.querySelectorAll('[data-rtheme]').forEach(b => b.classList.toggle('active', b.dataset.rtheme === state.reader.theme));
+    }
+  }
+
+  el.btnTheme.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+    applyTheme((cur === 'dark' || cur === 'contrast') ? 'light' : 'dark');
+  });
+
+  if (el.btnReaderSettings && el.readerPopover) {
+    el.btnReaderSettings.addEventListener('click', (e) => {
+      e.stopPropagation();
+      el.menuPopover.classList.remove('open');
+      el.readerPopover.classList.toggle('open');
+      syncReaderUi();
+    });
+    document.addEventListener('click', (e) => {
+      if (!el.readerPopover.contains(e.target) && e.target !== el.btnReaderSettings) el.readerPopover.classList.remove('open');
+    });
+    el.btnFontDec.addEventListener('click', () => { state.reader.fontSize = Math.round((state.reader.fontSize - 1) * 2) / 2; applyReaderSettings(); });
+    el.btnFontInc.addEventListener('click', () => { state.reader.fontSize = Math.round((state.reader.fontSize + 1) * 2) / 2; applyReaderSettings(); });
+    el.readerPopover.addEventListener('click', (e) => {
+      const ab = e.target.closest('[data-align]');
+      if (ab) { state.reader.align = ab.dataset.align; applyReaderSettings(); return; }
+      const tb = e.target.closest('[data-rtheme]');
+      if (tb) { applyTheme(tb.dataset.rtheme); applyReaderSettings(); }
+    });
+  }
+
+  // Session Report Modal (Отчёт о проделанной работе)
+  function buildSessionReportMarkdown() {
+    if (!state.analysis) return '';
+    const { stats, issues } = state.analysis;
+    const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
+    const curLive = Math.max(0, 100 - stats.aiRisk);
+    const curTech = stats.techGlossaryErrors || 0;
+    const dLive = curLive - s.initialLiveliness;
+    const lines = [
+      `## Отчёт «Камертона» (${getMode().name})`,
+      `- **Объём:** ${stats.words.toLocaleString('ru-RU')} слов · ${stats.paragraphs} абз.`,
+      `- **Индекс живости (Слой 1):** ${s.initialLiveliness} → **${curLive}** (${dLive >= 0 ? '+' : ''}${dLive})`,
+      `- **Технические ошибки (Ё, тире, кавычки, мат):** ${s.initialTechErrors} → **${curTech}**`,
+      `- **Всего находок:** ${s.initialTotalIssues} → **${issues.length}**`,
+      `- **Применено правок:** авточистка — ${s.autoFixed}, вручную — ${s.manualFixes}, через ИИ — ${s.aiFixes}, скрыто — ${s.ignored}`
+    ];
+    if (state.deepAiVerdict) {
+      lines.push(`- **ИИ-аудит (${state.api.model}):** риск ИИ ${state.deepAiVerdict.score}% — ${state.deepAiVerdict.summary}`);
+    }
+    return lines.join('\n');
+  }
+
+  function openReportModal() {
+    if (!state.analysis || !el.reportModal) return;
+    const { stats, issues } = state.analysis;
+    const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
+    const curLive = Math.max(0, 100 - stats.aiRisk);
+    const curTech = stats.techGlossaryErrors || 0;
+    const dLive = curLive - s.initialLiveliness;
+    const dTech = s.initialTechErrors - curTech;
+    el.reportModalBody.innerHTML = `
+      <div class="report-grid">
+        <div class="report-stat">
+          <span class="report-lbl">Живость (Слой 1)</span>
+          <strong class="report-num">${s.initialLiveliness} → ${curLive} ${dLive > 0 ? `<span class="rep-up">+${dLive}</span>` : ''}</strong>
+        </div>
+        <div class="report-stat">
+          <span class="report-lbl">Типографика, Ё и мат</span>
+          <strong class="report-num">${s.initialTechErrors} → ${curTech} ${dTech > 0 ? `<span class="rep-up">−${dTech}</span>` : ''}</strong>
+        </div>
+        <div class="report-stat">
+          <span class="report-lbl">Всего находок</span>
+          <strong class="report-num">${s.initialTotalIssues} → ${issues.length}</strong>
+        </div>
+        <div class="report-stat">
+          <span class="report-lbl">Объём текста</span>
+          <strong class="report-num">${stats.words.toLocaleString('ru-RU')} сл.</strong>
+        </div>
+      </div>
+      <div class="detail-hint">
+        <b>Правки за сессию:</b> авточистка — <b>${s.autoFixed}</b> · вручную — <b>${s.manualFixes}</b> · через ИИ — <b>${s.aiFixes}</b> · скрыто — <b>${s.ignored}</b>.
+        ${state.deepAiVerdict ? `<br><br><b>ИИ-аудит (${escapeHtml(state.api.model)}):</b> риск ${state.deepAiVerdict.score}% — ${escapeHtml(state.deepAiVerdict.summary)}` : ''}
+      </div>
+    `;
+    el.reportModal.classList.add('open');
+  }
+  function closeReportModal() { if (el.reportModal) el.reportModal.classList.remove('open'); }
+  if (el.btnSessionReport) el.btnSessionReport.addEventListener('click', openReportModal);
+  if (el.btnCloseReport) el.btnCloseReport.addEventListener('click', closeReportModal);
+  if (el.btnOkReport) el.btnOkReport.addEventListener('click', closeReportModal);
+  if (el.reportModal) el.reportModal.addEventListener('click', (e) => { if (e.target === el.reportModal) closeReportModal(); });
+  if (el.btnCopyReport) el.btnCopyReport.addEventListener('click', () => {
+    const md = buildSessionReportMarkdown();
+    if (!md) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(md).then(() => showToast('Отчёт скопирован в буфер')).catch(() => fallbackCopy(md));
+    } else fallbackCopy(md);
+  });
 
   // Filters, paper, issue list, rhythm chart, bottom sheet
   el.metricsStrip.addEventListener('click', (e) => {
@@ -1053,6 +1233,7 @@
   el.presetGrid.addEventListener('click', (e) => {
     const card = e.target.closest('[data-pid]'); if (!card) return;
     state.activePresetId = card.dataset.pid;
+    state.deepAiIssues = []; state.deepAiVerdict = null;
     const pr = getPreset();
     if (pr.recommendedMode && MODES[pr.recommendedMode]) {
       state.modeId = pr.recommendedMode;
@@ -1119,6 +1300,14 @@
   el.btnCloseApi.addEventListener('click', closeApiModal);
   el.btnCancelApi.addEventListener('click', closeApiModal);
   el.apiModal.addEventListener('click', (e) => { if (e.target === el.apiModal) closeApiModal(); });
+  if (el.apiSavedBadges) {
+    el.apiSavedBadges.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-api-prov]');
+      if (!btn) return;
+      el.apiProviderSelect.value = btn.dataset.apiProv;
+      el.apiProviderSelect.dispatchEvent(new Event('change'));
+    });
+  }
   el.apiProviderSelect.addEventListener('change', () => {
     const prov = el.apiProviderSelect.value;
     fillModelSuggestions();
@@ -1218,7 +1407,10 @@
         models: mergedModels
       };
     }
-    applyTheme(localStorage.getItem(K_THEME) || 'dark');
+    const sr = localStorage.getItem(K_READER);
+    if (sr) state.reader = { ...state.reader, ...JSON.parse(sr) };
+    applyTheme(localStorage.getItem(K_THEME) || state.reader.theme || 'dark');
+    applyReaderSettings();
     const sd = localStorage.getItem(K_DRAFT);
     if (sd) el.sourceText.value = sd;
   } catch (e) {
