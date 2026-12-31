@@ -236,6 +236,86 @@
     return null;
   }
 
+  // Авто-детектор имён собственных с заглавной буквы (Приоритет 2, Шаг 2.1)
+  const TITLE_CASE_RE = /^[А-ЯЁ][а-яё]{2,}$/;
+
+  function isTitleCaseWord(word) {
+    return TITLE_CASE_RE.test(word);
+  }
+
+  function isMidSentenceCap(sentText, matchIndex) {
+    if (matchIndex <= 0) return false;
+    const before = sentText.slice(0, matchIndex);
+    // Перед словом обязательно должно быть хотя бы одно слово или цифра в этом же предложении
+    if (!/[а-яёА-ЯЁa-zA-Z0-9]/.test(before)) return false;
+    // Вторая часть составного имени через дефис (Сент-Джеймс, Нью-Йорк, Жан-Поль)
+    if (/[а-яёА-ЯЁ]-$/.test(before)) return true;
+
+    const trimmed = before.trimEnd();
+    const lastCh = trimmed.slice(-1);
+    // После конца фразы, двоеточия или открывающей скобки заглавная может быть обычным словом
+    if (/[.!?…:(\[]/.test(lastCh)) return false;
+    // После открывающих кавычек считаем именем, только если перед ними НЕ двоеточие (т.е. «Старбакс», а не прямая речь: «Стой!»)
+    if (lastCh === '«' || lastCh === '"') {
+      const beforeQuote = trimmed.slice(0, -1).trimEnd();
+      if (!beforeQuote || /[:.!?…(\[]$/.test(beforeQuote)) return false;
+      return true;
+    }
+    // Если тире стоит сразу после конца фразы (. — / ! — / ? —), слово после него может быть началом новой реплики
+    if (/[—–-]/.test(lastCh) && /[.!?…]\s*[—–-]$/.test(trimmed)) return false;
+    return true;
+  }
+
+  function detectAutoProperNouns(bodyParas) {
+    const midCapStemCounts = new Map();
+    const lowerStemCounts = new Map();
+    const sampleByStem = new Map();
+    const wordRe = /[а-яёА-ЯЁ]{3,}/g;
+
+    for (const p of bodyParas) {
+      if (p.isChapterHeader) continue;
+      const sents = splitSentences(p.text);
+      for (const s of sents) {
+        let m;
+        wordRe.lastIndex = 0;
+        while ((m = wordRe.exec(s.text)) !== null) {
+          const rw = m[0];
+          const lw = rw.toLowerCase();
+          if (STOP_WORDS.has(lw)) continue;
+          const st = stemRu(lw);
+          if (st.length < 3) continue;
+
+          if (rw === lw) {
+            lowerStemCounts.set(st, (lowerStemCounts.get(st) || 0) + 1);
+          } else if (isTitleCaseWord(rw) && isMidSentenceCap(s.text, m.index)) {
+            midCapStemCounts.set(st, (midCapStemCounts.get(st) || 0) + 1);
+            if (!sampleByStem.has(st)) sampleByStem.set(st, rw);
+          }
+        }
+      }
+    }
+
+    const detectedNames = [];
+    for (const [st, mc] of midCapStemCounts.entries()) {
+      detectedNames.push({ stem: st, name: sampleByStem.get(st), count: mc });
+    }
+    detectedNames.sort((a, b) => b.count - a.count);
+
+    function isAutoProperToken(rw, st) {
+      // Защищаем только написание с Заглавной буквы, если эта основа хотя бы раз встретилась именем в середине фразы.
+      // Обычные строчные омонимы («роман», «верила») при этом продолжают проверяться на повторы!
+      return isTitleCaseWord(rw) && (midCapStemCounts.get(st) || 0) >= 1;
+    }
+
+    return {
+      midCapStemCounts,
+      lowerStemCounts,
+      names: detectedNames.map(x => x.name),
+      isAutoProperToken
+    };
+  }
+
+
   /* ==========================================================================
      5. LAYER 1 ANALYSIS ENGINE (COMMERCIAL MODES + 5 NEW PROSE CHECKS)
      ========================================================================== */
@@ -297,6 +377,7 @@
     let totalWords = 0;
     const allSentenceMeta = [];
     const whitelistStems = new Set((preset.whitelist_names || []).map(n => stemRu(n)));
+    const autoProper = detectAutoProperNouns(bodyParas);
 
     const bodyFootnotes = new Map();
     const definedFootnotes = new Map();
@@ -434,7 +515,7 @@
           }
         }
 
-        // Tautology Radar
+        // Tautology Radar (с авто-исключением имён собственных)
         const currStems = new Map();
         const swRe = /[а-яёА-ЯЁ*]{4,}/g;
         let wm;
@@ -443,6 +524,7 @@
           if (STOP_WORDS.has(lw)) continue;
           const st = stemRu(lw);
           if (st.length < 3 || whitelistStems.has(st)) continue;
+          if (autoProper.isAutoProperToken(rw, st)) continue;
           const aS = base + s.start + wm.index, aE = aS + rw.length;
           if (prevSentStems.has(st) && !currStems.has(st)) {
             const ph = prevSentStems.get(st);
@@ -751,7 +833,8 @@
         shortPct: lens.length ? Math.round((lens.filter(n => n <= 4).length / lens.length) * 100) : 0,
         medPct: lens.length ? Math.round((lens.filter(n => n >= 5 && n <= 24).length / lens.length) * 100) : 0,
         longPct: lens.length ? Math.round((lens.filter(n => n >= 25).length / lens.length) * 100) : 0,
-        aiRisk, aiRate, styleRate, noiseRate, calqueRate, rhythmWarns
+        aiRisk, aiRate, styleRate, noiseRate, calqueRate, rhythmWarns,
+        autoProperNames: autoProper.names
       }
     };
   }
@@ -773,6 +856,7 @@
     parseParagraphSpans,
     getSpanTypeAt,
     splitSentences,
+    detectAutoProperNouns,
     analyzeText
   };
 })(window.Kamerton = window.Kamerton || {});
