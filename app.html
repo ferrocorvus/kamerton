@@ -150,6 +150,16 @@
     <!-- DASHBOARD -->
     <section id="dashboard" class="dashboard hidden">
       <div id="verdictRow" class="verdict-row"></div>
+      <div id="autofixBar" class="autofix-bar hidden">
+        <button id="btnAutoFixTech" class="btn btn-sm btn-autofix hidden" type="button">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+          <span id="autoFixLabel">Починить типографику и Ё</span>
+        </button>
+        <button id="btnUndoFix" class="btn btn-sm hidden" type="button">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+          Отменить правку
+        </button>
+      </div>
       <div id="metricsStrip" class="metrics-strip"></div>
       <div class="filter-row">
         <div id="categoryPills" class="pill-group"></div>
@@ -303,9 +313,10 @@
       </div>
       <div class="modal-body">
         <div class="detail-hint">
-          Подключите свой ключ для контекстных замен в шторке и глубокого аудита всей главы без лимита слов. Ключ хранится только в вашем браузере.<br><br>
-          <b>Где взять бесплатный ключ Gemini:</b> <code>aistudio.google.com</code> → Get API key → Create API key.
+          Подключите свой ключ для контекстных замен и глубокого аудита. <b>Каждый провайдер хранит свой ключ отдельно</b> в памяти вашего браузера — можно сохранить DeepSeek сейчас, а позже добавить Gemini и переключаться между ними в один клик.<br><br>
+          <b>Безопасность:</b> ключ никогда не загружается на GitHub и не покидает ваш браузер (отправляется только напрямую на выбранный API).
         </div>
+        <div id="apiSavedBadges" class="api-badges"></div>
 
         <div style="display:flex;flex-direction:column;gap:5px;">
           <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">Провайдер API</label>
@@ -366,11 +377,11 @@
               <p>Нейроклише («в воздухе повисло», «не просто X, а Y»), психо-глянец и нейро-литературщина. Норма — до <b>1.5 на 1000 слов</b>. За перебор авторских тире «—» и «правило трёх» стоит мягкий потолок — не больше <b>−6 б.</b>, чтобы не штрафовать живой русский синтаксис.</p>
             </div>
             <div class="help-card">
-              <div class="help-card-top"><strong>Ритм и волна фраз</strong><span class="help-cap">до −25 б.</span></div>
+              <div class="help-card-top"><strong>Ритм и волна фраз</strong><span class="help-cap">до −20 б.</span></div>
               <p><b>Разброс длины предложений</b> (норма ≥ <b>5.4</b>): живой текст чередует короткие и длинные фразы, а машинный часто идёт ровным «забором». Также учитываются перегруз деепричастиями и анафора (норма ≤ 2 сбоя на 1000 слов).</p>
             </div>
             <div class="help-card">
-              <div class="help-card-top"><strong>Стиль, канцелярит и калька</strong><span class="help-cap">до −18 б.</span></div>
+              <div class="help-card-top"><strong>Стиль, канцелярит и калька</strong><span class="help-cap">до −24 б.</span></div>
               <p>Офисный канцелярит («принял решение», «является»), бульварные штампы, анахронизмы и английская калька (в режимах перевода и фэнтези). Норма — до <b>3.0 на 1000 слов</b>.</p>
             </div>
             <div class="help-card">
@@ -378,7 +389,7 @@
               <p>Слова-паразиты в авторской речи («просто», «вдруг», «на самом деле»), глаголы-фильтры («увидел», «почувствовал») и «беспокойное тело» (частые кивки/вздохи). Норма — до <b>8.0 на 1000 слов</b>.</p>
             </div>
             <div class="help-card">
-              <div class="help-card-top"><strong>Повторы и местоимения</strong><span class="help-cap">до −10 б.</span></div>
+              <div class="help-card-top"><strong>Повторы и местоимения</strong><span class="help-cap">до −20 б.</span></div>
               <p>Ближние повторы однокоренных слов в соседних фразах, серые ярлыки («парень», «блондин») и перегруз местоимениями. Имена собственные защищены автоматически. Норма — до <b>5.0 на 1000 слов</b>.</p>
             </div>
             <div class="help-card help-card-ok">
