@@ -176,7 +176,18 @@
     }
     for (const q of orig.quoted) {
       const ql = q.toLowerCase().replace(/ё/g, 'е');
-      if (!nextLower.includes(ql)) missing.push(`«${q}»`);
+      if (nextLower.includes(ql)) continue;
+      // Проверка по основам слов внутри кавычек (чтобы «Вавилоне» -> «Вавилон» и «Харлеи» -> «Харлее» не давали ложной тревоги)
+      const qWords = (ql.match(/[а-яa-z0-9]+/g) || []).filter(w => w.length >= 2);
+      const allStemsMatch = qWords.length > 0 && qWords.every(w => {
+        if (nextLower.includes(w)) return true;
+        if (w.length >= 4) {
+          const st = stemFn(w);
+          return nextStems.has(st) || (st.length >= 4 && nextLower.includes(st));
+        }
+        return false;
+      });
+      if (!allStemsMatch) missing.push(`«${q}»`);
     }
     for (const name of orig.names) {
       const nl = name.toLowerCase().replace(/ё/g, 'е');
@@ -276,7 +287,7 @@
         continue;
       }
 
-      const isTautology = kind === 'tautology' || TAUTOLOGY_SIGNAL_RE.test(`${title} ${reason}`);
+      const isTautology = kind === 'tautology' || (kind === 'other' && TAUTOLOGY_SIGNAL_RE.test(title));
       let finalTitle = title;
       if (isTautology) {
         const targetWord = extractTargetWord(raw);

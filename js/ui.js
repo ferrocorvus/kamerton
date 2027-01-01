@@ -659,7 +659,9 @@
     const isSpell = iss.category === 'spelling';
     const stCls = iss.severity === 'error' ? 'err' : iss.severity === 'warn' ? 'warn' : 'ok';
     const stTxt = isSpell ? (iss.kindLabel || 'Правописание') : iss.category === 'ai_deep' ? 'ИИ-аудит' : iss.severity === 'error' ? 'Ошибка' : iss.severity === 'warn' ? 'Внимание' : 'Инфо';
-    const hasChips = !isSpell && ((iss.chips && iss.chips.length > 0) || iss.canDelete);
+    const isLongAiChip = iss.category === 'ai_deep' && iss.chips && iss.chips.length === 1 && iss.replace && iss.chips[0] === iss.replace && iss.replace.length > 35;
+    const visibleChips = isLongAiChip ? [] : (iss.chips || []);
+    const hasChips = !isSpell && (visibleChips.length > 0 || iss.canDelete);
 
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
@@ -677,7 +679,7 @@
 
       ${hasChips ? `
         <div class="chips-wrap">
-          ${(iss.chips || []).map(ch => `<button class="chip-btn" data-quick-repl="${escapeHtml(ch)}">${escapeHtml(ch)}</button>`).join('')}
+          ${visibleChips.map(ch => `<button class="chip-btn" data-quick-repl="${escapeHtml(ch)}">${escapeHtml(ch)}</button>`).join('')}
           ${iss.canDelete ? `<button class="chip-btn del" data-quick-del="1">Удалить слово</button>` : ''}
         </div>
       ` : ''}
@@ -718,8 +720,21 @@
       </div>
 
       ${!iss.isParaLevel ? `
-        <div style="display:flex;flex-direction:column;gap:6px;">
-          <input class="field-input js-repl-in" type="text" value="${escapeHtml(defRepl)}" placeholder="Своя замена..." />
+        <div class="repl-box-wrap">
+          <div class="repl-box-head">
+            <span class="repl-box-lbl">Текст замены</span>
+            <div class="repl-box-tools">
+              <button type="button" class="repl-tool-btn js-copy-repl" title="Скопировать текст замены">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span>Копировать</span>
+              </button>
+              <button type="button" class="repl-tool-btn js-expand-repl" title="Увеличить / уменьшить поле замены">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <span class="js-expand-repl-lbl">Больше</span>
+              </button>
+            </div>
+          </div>
+          <textarea class="field-textarea repl-textarea js-repl-in" rows="${defRepl.length > 85 ? 4 : defRepl.length > 38 ? 3 : 2}" placeholder="Своя замена...">${escapeHtml(defRepl)}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
             <button class="btn btn-primary btn-sm js-apply">Применить</button>
             <button class="btn btn-sm js-toggle-para">Весь абзац</button>
@@ -740,7 +755,7 @@
             <button class="btn btn-primary btn-sm js-save-para">Сохранить абзац</button>
             <button class="btn btn-sm js-cancel-para">Отмена</button>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm js-expand-ta">Развернуть поле ⤢</button>
+          <button type="button" class="btn btn-ghost btn-sm js-expand-ta">Поле больше</button>
         </div>
       </div>
     `;
@@ -803,11 +818,30 @@
     if (expTa && taEl) {
       expTa.addEventListener('click', () => {
         const isExp = taEl.classList.toggle('expanded-ta');
-        expTa.textContent = isExp ? 'Свернуть поле ⤡' : 'Развернуть поле ⤢';
+        expTa.textContent = isExp ? 'Поле меньше' : 'Поле больше';
+      });
+    }
+    const replIn = box.querySelector('.js-repl-in');
+    const copyReplBtn = box.querySelector('.js-copy-repl');
+    if (copyReplBtn && replIn) {
+      copyReplBtn.addEventListener('click', () => {
+        const val = replIn.value;
+        if (!val) { showToast('Поле замены пусто'); return; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(val).then(() => showToast('Замена скопирована')).catch(() => fallbackCopy(val));
+        } else fallbackCopy(val);
+      });
+    }
+    const expReplBtn = box.querySelector('.js-expand-repl');
+    if (expReplBtn && replIn) {
+      expReplBtn.addEventListener('click', () => {
+        const isExp = replIn.classList.toggle('expanded-repl');
+        const lbl = expReplBtn.querySelector('.js-expand-repl-lbl');
+        if (lbl) lbl.textContent = isExp ? 'Меньше' : 'Больше';
       });
     }
     const app = box.querySelector('.js-apply');
-    if (app) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, box.querySelector('.js-repl-in').value));
+    if (app && replIn) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, replIn.value.replace(/\n+/g, ' ')));
     const tp = box.querySelector('.js-toggle-para'), pb = box.querySelector('.js-para-box');
     if (tp && pb) tp.addEventListener('click', () => pb.classList.toggle('hidden'));
     const sp = box.querySelector('.js-save-para');
@@ -1511,10 +1545,12 @@
   el.sheetBackdrop.addEventListener('click', () => closeBottomSheet(true));
   el.btnSheetClose.addEventListener('click', () => closeBottomSheet(true));
   if (el.btnSheetExpand) {
+    const ICON_EXPAND = '<svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    const ICON_COLLAPSE = '<svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
     el.btnSheetExpand.addEventListener('click', () => {
       state.sheetExpanded = !state.sheetExpanded;
       el.bottomSheet.classList.toggle('expanded', state.sheetExpanded);
-      el.btnSheetExpand.textContent = state.sheetExpanded ? '⤡' : '⤢';
+      el.btnSheetExpand.innerHTML = state.sheetExpanded ? ICON_COLLAPSE : ICON_EXPAND;
     });
   }
   el.btnSheetPrev.addEventListener('click', () => stepIssue(-1));
