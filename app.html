@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Камертон — Инспектор живого текста (v4.2)</title>
+  <title>Камертон — Инспектор живого текста (v4.2.1)</title>
   <meta name="theme-color" content="#0e0f12" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
@@ -19,7 +19,7 @@
       </div>
       <div class="brand-text">
         <h1 class="brand-title">Камертон</h1>
-        <span class="brand-sub">инспектор живого текста · v4.2</span>
+        <span class="brand-sub">инспектор живого текста · v4.2.1</span>
       </div>
     </div>
 
@@ -170,6 +170,7 @@
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
           Отменить правку
         </button>
+        <button id="btnReaderSettingsXray" class="btn btn-sm" type="button" title="Шрифт, выравнивание и цвет бумаги" aria-label="Настройки чтения">Аа</button>
         <button id="btnSessionReport" class="btn btn-sm" type="button" title="Сравнить Было → Стало и скопировать отчёт">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           <span id="sessionReportBtnLabel">Отчёт по главе</span>
@@ -204,25 +205,27 @@
           <div class="reader-anchor">
             <button id="btnReaderSettings" class="btn btn-ghost btn-sm" type="button" title="Шрифт, выравнивание (в Рентгене) и бумага" aria-label="Настройки чтения">Аа</button>
             <div id="readerPopover" class="menu-popover reader-popover">
-              <div class="menu-label">Размер шрифта</div>
+              <div class="menu-label">Размер шрифта листа</div>
               <div class="reader-row">
                 <button id="btnFontDec" class="btn btn-sm" type="button">A−</button>
                 <span id="readerFontLabel" class="reader-val">16.5 px</span>
                 <button id="btnFontInc" class="btn btn-sm" type="button">A+</button>
               </div>
               <div class="menu-sep"></div>
-              <div class="menu-label">Выравнивание в «Рентгене»</div>
+              <div class="menu-label">Выравнивание (лист «Рентгена»)</div>
               <div class="reader-seg">
                 <button class="btn btn-sm" data-align="left" type="button">По левому</button>
                 <button class="btn btn-sm" data-align="justify" type="button">По ширине</button>
               </div>
+              <div class="reader-note">Применяется ко всему листу сразу (выделять текст не нужно). В «Редакторе» браузер держит левый край.</div>
               <div class="menu-sep"></div>
-              <div class="menu-label">Цвет бумаги</div>
+              <div class="menu-label">Цвет бумаги (только лист текста)</div>
               <div class="reader-themes">
-                <button class="theme-chip" data-rtheme="dark" type="button">Тёмная</button>
-                <button class="theme-chip" data-rtheme="light" type="button">Светлая</button>
-                <button class="theme-chip" data-rtheme="sepia" type="button">Сепия</button>
-                <button class="theme-chip" data-rtheme="contrast" type="button">Контраст</button>
+                <button class="theme-chip" data-paper-opt="auto" type="button">Как тема</button>
+                <button class="theme-chip" data-paper-opt="light" type="button">Светлая</button>
+                <button class="theme-chip" data-paper-opt="sepia" type="button">Сепия</button>
+                <button class="theme-chip" data-paper-opt="dark" type="button">Тёмная</button>
+                <button class="theme-chip" data-paper-opt="contrast" type="button">Контраст</button>
               </div>
             </div>
           </div>
@@ -649,7 +652,7 @@
       </div>
       <div class="modal-body">
         <div class="detail-hint">
-          Проверка качества на <b>3 эталонах</b> (чистая проза, сырой перевод, 10 намеренных ошибок от 1-го лица) + <b>8 ловушках фильтров</b>. Локальный прогон бесплатный и занимает меньше секунды; живой прогон Слоя 2 делает 4 коротких запроса к подключённому API (~€0,001).
+          Проверка качества на <b>3 эталонах</b> (чистая проза, сырой перевод, 10 намеренных ошибок от 1-го лица) + <b>9 ловушках фильтров</b>. Локальный прогон бесплатный и занимает меньше секунды; живой прогон Слоя 2 делает 4 коротких запроса к подключённому API (~€0,001).
         </div>
 
         <div class="stress-actions">
