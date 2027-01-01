@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Камертон — Инспектор живого текста (v2.0)</title>
+  <title>Камертон — Инспектор живого текста (v4.2)</title>
   <meta name="theme-color" content="#0e0f12" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
@@ -19,7 +19,7 @@
       </div>
       <div class="brand-text">
         <h1 class="brand-title">Камертон</h1>
-        <span class="brand-sub">инспектор живого текста · v2.0</span>
+        <span class="brand-sub">инспектор живого текста · v4.2</span>
       </div>
     </div>
 
@@ -31,7 +31,6 @@
       <button id="btnHelpModal" class="btn btn-icon" title="Справка: режимы, нормы и расчёт баллов" aria-label="Справка">
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       </button>
-      <button id="btnReaderSettings" class="btn btn-sm" title="Шрифт, выравнивание и бумага" aria-label="Настройки чтения">Аа</button>
       <button id="btnTheme" class="btn btn-icon" title="Сменить тему" aria-label="Сменить тему">
         <svg id="iconSun" class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         <svg id="iconMoon" class="ic hidden" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -39,30 +38,6 @@
       <button id="btnMenu" class="btn btn-icon" title="Меню" aria-label="Меню">
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
       </button>
-
-      <!-- READER SETTINGS POPOVER (Аа) -->
-      <div id="readerPopover" class="menu-popover reader-popover">
-        <div class="menu-label">Размер шрифта</div>
-        <div class="reader-row">
-          <button id="btnFontDec" class="btn btn-sm" type="button">A−</button>
-          <span id="readerFontLabel" class="reader-val">16.5 px</span>
-          <button id="btnFontInc" class="btn btn-sm" type="button">A+</button>
-        </div>
-        <div class="menu-sep"></div>
-        <div class="menu-label">Выравнивание</div>
-        <div class="reader-seg">
-          <button class="btn btn-sm" data-align="left" type="button">По левому</button>
-          <button class="btn btn-sm" data-align="justify" type="button">По ширине</button>
-        </div>
-        <div class="menu-sep"></div>
-        <div class="menu-label">Цвет бумаги</div>
-        <div class="reader-themes">
-          <button class="theme-chip" data-rtheme="dark" type="button">Тёмная</button>
-          <button class="theme-chip" data-rtheme="light" type="button">Светлая</button>
-          <button class="theme-chip" data-rtheme="sepia" type="button">Сепия</button>
-          <button class="theme-chip" data-rtheme="contrast" type="button">Контраст</button>
-        </div>
-      </div>
 
       <!-- OVERFLOW MENU (...) -->
       <div id="menuPopover" class="menu-popover">
@@ -100,13 +75,13 @@
         <div class="menu-sep"></div>
         <button id="menuOpenPresets" class="menu-item">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          Мои пресеты и глоссарии
+          Библия книги и глоссарии
         </button>
         <button id="menuOpenHelp" class="menu-item">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           Справка и расшифровка баллов
         </button>
-        <button id="menuOpenStress" class="menu-item">
+        <button id="menuOpenStress" class="menu-item hidden" data-debug-only="1">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg>
           Стенд стресс-тестов
         </button>
@@ -199,7 +174,7 @@
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           <span id="sessionReportBtnLabel">Отчёт по главе</span>
         </button>
-        <button id="btnCopyTechLog" class="btn btn-sm btn-ghost" type="button" title="Скопировать единый техлог (Слой 1 + Слой 2, без API-ключа) для стресс-тестов">
+        <button id="btnCopyTechLog" class="btn btn-sm btn-ghost hidden" data-debug-only="1" type="button" title="Скопировать единый техлог (Слой 1 + Слой 2, без API-ключа) для стресс-тестов">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           Техлог
         </button>
@@ -225,7 +200,32 @@
           <span id="liveCounter">0 слов · 0 знаков · 0 абзацев</span>
           <span id="saveState" class="save-state" aria-live="polite"></span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="editor-tools">
+          <div class="reader-anchor">
+            <button id="btnReaderSettings" class="btn btn-ghost btn-sm" type="button" title="Шрифт, выравнивание (в Рентгене) и бумага" aria-label="Настройки чтения">Аа</button>
+            <div id="readerPopover" class="menu-popover reader-popover">
+              <div class="menu-label">Размер шрифта</div>
+              <div class="reader-row">
+                <button id="btnFontDec" class="btn btn-sm" type="button">A−</button>
+                <span id="readerFontLabel" class="reader-val">16.5 px</span>
+                <button id="btnFontInc" class="btn btn-sm" type="button">A+</button>
+              </div>
+              <div class="menu-sep"></div>
+              <div class="menu-label">Выравнивание в «Рентгене»</div>
+              <div class="reader-seg">
+                <button class="btn btn-sm" data-align="left" type="button">По левому</button>
+                <button class="btn btn-sm" data-align="justify" type="button">По ширине</button>
+              </div>
+              <div class="menu-sep"></div>
+              <div class="menu-label">Цвет бумаги</div>
+              <div class="reader-themes">
+                <button class="theme-chip" data-rtheme="dark" type="button">Тёмная</button>
+                <button class="theme-chip" data-rtheme="light" type="button">Светлая</button>
+                <button class="theme-chip" data-rtheme="sepia" type="button">Сепия</button>
+                <button class="theme-chip" data-rtheme="contrast" type="button">Контраст</button>
+              </div>
+            </div>
+          </div>
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
             <input id="chkMonoFont" type="checkbox" /> Моноширинный
           </label>
@@ -316,16 +316,24 @@
     <div id="sheetIssueBody" class="sheet-body"></div>
   </div>
 
-  <!-- MODAL: MY PRESETS & GLOSSARIES (SEPARATES COMMERCIAL FACADE FROM PERSONAL FANFIC PRESETS) -->
+  <!-- MODAL: BOOK BIBLE & GLOSSARIES (Шаг 4.2: визуальный конструктор + .txt/.md Библия для ИИ) -->
   <div id="presetsModal" class="modal-backdrop">
-    <div class="modal">
+    <div class="modal book-modal">
       <div class="modal-head">
-        <h2>Мои пресеты и глоссарии</h2>
-        <button id="btnClosePresets" class="btn btn-sm">✕</button>
+        <h2>Библия книги и глоссарии</h2>
+        <button id="btnClosePresets" class="btn btn-sm" type="button">✕</button>
       </div>
       <div class="modal-body">
         <div class="detail-hint">
-          Пресет добавляет к выбранному режиму словарь вашей книги, имена героев (чтобы радар повторов не ругался на них) и запрещённые термины. По умолчанию включён чистый «Стандарт».
+          Подключите глоссарий и «Библию» конкретной книги: защищённые имена героев, словарь замен, слова-магниты и текстовый документ с фактами/таймлайном для ИИ. Изменения сохраняются по кнопке <b>«Сохранить и применить»</b>.
+        </div>
+
+        <div class="book-top-bar">
+          <strong style="font-size:13px;">Ваши книги и пресеты</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="btnNewPreset" class="btn btn-sm" type="button">+ Новая книга</button>
+            <button id="btnDeleteBook" class="btn btn-sm btn-danger-ghost hidden" type="button">Удалить книгу</button>
+          </div>
         </div>
 
         <div id="presetGrid" class="preset-grid"></div>
@@ -333,30 +341,132 @@
         <div class="switch-row">
           <div>
             <strong>Личные пресеты фэндомов</strong>
-            <div style="font-size:11.5px;color:var(--text-muted);">Отключите, если показываете Камертон клиентам — останутся только общие пресеты.</div>
+            <div style="font-size:11.5px;color:var(--text-muted);">Отключите, если показываете Камертон клиентам — останутся только общие книги и «Стандарт».</div>
           </div>
           <input id="chkShowPersonal" type="checkbox" style="width:18px;height:18px;cursor:pointer;" />
         </div>
 
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
-          <strong style="font-size:13px;">Редактор активного пресета (JSON)</strong>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button id="btnNewPreset" class="btn btn-sm">+ Новый</button>
-            <button id="btnExportPreset" class="btn btn-sm">Экспорт</button>
-            <label class="btn btn-sm" style="cursor:pointer;">
-              Импорт
-              <input id="importPresetInput" type="file" accept=".json,application/json" style="display:none;" />
-            </label>
+        <div id="bookStandardNotice" class="empty-note hidden" style="padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-surface-2);">
+          Выбран чистый коммерческий режим <b>«Стандарт»</b> без привязки к книге. Чтобы задать глоссарий или загрузить «Библию проекта», выберите книгу выше или нажмите <b>«+ Новая книга»</b>.
+        </div>
+
+        <div id="bookFields" class="book-fields">
+          <!-- Блок 1: О книге, героях и обращениях -->
+          <div class="book-section">
+            <div class="book-section-head">1. О книге, героях и «ты/вы»</div>
+            <div class="book-grid-2">
+              <div class="book-field">
+                <label class="field-lbl" for="bookName">Название книги / проекта</label>
+                <input id="bookName" class="field-input" type="text" placeholder="Например: Жеребец с прицепом" />
+              </div>
+              <div class="book-field">
+                <label class="field-lbl" for="bookSubtitle">Короткая пометка (подзаголовок)</label>
+                <input id="bookSubtitle" class="field-input" type="text" placeholder="Например: 1 сезон, перевод / книга 1" />
+              </div>
+            </div>
+            <div class="book-field">
+              <label class="field-lbl" for="bookNames">Имена героев и локаций (через запятую — защищены от радара повторов и спеллера)</label>
+              <textarea id="bookNames" class="field-textarea book-ta-sm" placeholder="Брайан, Джастин, Майкл, Сент-Джеймс..."></textarea>
+            </div>
+            <div class="book-field">
+              <label class="field-lbl" for="bookAddress">Обращения, «ты/вы» и речевые маркеры (для ИИ)</label>
+              <textarea id="bookAddress" class="field-textarea book-ta-sm" placeholder="Например: в авторской речи только полные имена; «Брай» говорит только Линдси; на «ты» между собой..."></textarea>
+            </div>
+          </div>
+
+          <!-- Блок 2: Словарь замен и слова-магниты -->
+          <div class="book-section">
+            <div class="book-section-head-row">
+              <span class="book-section-head">2. Словарь замен и слова-магниты</span>
+              <button id="addRule" class="btn btn-sm" type="button">+ Добавить правило</button>
+            </div>
+            <div id="bookRules" class="book-rules"></div>
+            <div class="book-overuse-box">
+              <div class="book-grid-overuse">
+                <div class="book-field">
+                  <label class="field-lbl" for="bookOveruseWords">Слова-магниты книги (корни/слова через запятую — предупреждать при перерасходе)</label>
+                  <input id="bookOveruseWords" class="field-input" type="text" placeholder="остекленевш, намертво, в упор..." />
+                </div>
+                <div class="book-field">
+                  <label class="field-lbl" for="bookOveruseMax">Макс. в главе</label>
+                  <input id="bookOveruseMax" class="field-input" type="number" min="1" max="20" value="2" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Блок 3: Правила мира, стиль и голос -->
+          <div class="book-section">
+            <div class="book-section-head">3. Правила мира, стиль и голос книги</div>
+            <div class="book-field">
+              <label class="field-lbl" for="bookStyle">Паспорт стиля для ИИ (тон, эпоха, главные акценты)</label>
+              <textarea id="bookStyle" class="field-textarea book-ta-sm" placeholder="Например: приземлённый диалог без мелодрамы, жёсткая ирония, без канцелярита..."></textarea>
+            </div>
+            <div class="book-field">
+              <label class="field-lbl" for="bookWorld">Правила мира и локализации (меры, сноски, валюты, запреты)</label>
+              <textarea id="bookWorld" class="field-textarea book-ta-sm" placeholder="Например: метрическая система (см, кг), бренды кириллицей, числительные прописью..."></textarea>
+            </div>
+            <div class="book-field">
+              <label class="field-lbl" for="bookVoice">Образец голоса этой книги (1–2 абзаца, опционально)</label>
+              <textarea id="bookVoice" class="field-textarea book-ta-sm" style="font-family:var(--font-editorial);" placeholder="Вставьте 1–2 эталонных абзаца именно из этой книги, чтобы ИИ точнее попадал в её интонацию..."></textarea>
+            </div>
+          </div>
+
+          <!-- Блок 4: Документ «Библия проекта» (.txt / .md) -->
+          <div class="book-section book-section-bible">
+            <div class="book-section-head-row">
+              <div>
+                <span class="book-section-head">4. Документ «Библия проекта» (.txt / .md) для ИИ</span>
+                <div id="bookBibleFileBadge" class="bible-file-badge"></div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <label class="btn btn-sm btn-primary" style="cursor:pointer;">
+                  Загрузить .txt / .md
+                  <input id="bookBibleFile" type="file" style="display:none;" />
+                </label>
+                <button id="btnExtractBibleNames" class="btn btn-sm" type="button" title="Вытащить имена героев из раздела «Персонажи» в белый список выше">Вытянуть имена</button>
+                <button id="btnClearBibleDoc" class="btn btn-sm btn-ghost" type="button">Очистить</button>
+              </div>
+            </div>
+            <div class="bible-hint">
+              Поддерживает многораздельные Библии с заголовками <code>##</code> (таймлайн, матрица «Кто что знает», трекер, персонажи, реквизит, сноски). Разделы автоматически распознаются — отметьте галочками, какие из них передавать ИИ при проверке.
+            </div>
+            <div id="bookBibleSectionsWrap" class="bible-sections-wrap hidden">
+              <div class="bible-sec-bar">
+                <span id="bookBibleStats" class="bible-stats"></span>
+                <div style="display:flex;gap:6px;">
+                  <button id="btnBibleSecAll" class="link-btn" type="button">Все</button>
+                  <button id="btnBibleSecNone" class="link-btn" type="button">Снять</button>
+                </div>
+              </div>
+              <div id="bookBibleSections" class="bible-sec-grid"></div>
+            </div>
+            <textarea id="bookBibleDoc" class="field-textarea book-bible-ta" spellcheck="false" placeholder="Загрузите файл 04_Библия_проекта.txt / .md кнопкой выше или вставьте текст Библии сюда..."></textarea>
           </div>
         </div>
-        <textarea id="presetJsonArea" class="json-area" spellcheck="false"></textarea>
+
+        <details id="bookAdvancedDetails" class="book-advanced">
+          <summary>Резервная копия и JSON (экспорт / импорт файла .json)</summary>
+          <div class="book-adv-body">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btnExportPreset" class="btn btn-sm" type="button">Скачать .json</button>
+              <label class="btn btn-sm" style="cursor:pointer;">
+                Импорт .json
+                <input id="importPresetInput" type="file" accept=".json,application/json" style="display:none;" />
+              </label>
+              <button id="btnApplyRawJson" class="btn btn-sm" type="button">Загрузить из поля JSON в форму</button>
+            </div>
+            <textarea id="presetJsonArea" class="json-area" spellcheck="false"></textarea>
+          </div>
+        </details>
+
         <div id="presetJsonErr" style="color:var(--err-text);font-size:12.5px;font-weight:600;" class="hidden"></div>
       </div>
       <div class="modal-foot">
-        <button id="btnResetPresets" class="btn btn-sm">Сбросить базовые</button>
+        <button id="btnResetPresets" class="btn btn-sm" type="button">Сбросить базовые</button>
         <div style="display:flex;gap:6px;">
-          <button id="btnCancelPresets" class="btn btn-sm">Закрыть</button>
-          <button id="btnSavePreset" class="btn btn-primary btn-sm">Сохранить и применить</button>
+          <button id="btnCancelPresets" class="btn btn-sm" type="button">Закрыть</button>
+          <button id="btnSavePreset" class="btn btn-primary btn-sm" type="button">Сохранить и применить</button>
         </div>
       </div>
     </div>
@@ -425,7 +535,7 @@
   <div id="helpModal" class="modal-backdrop">
     <div class="modal help-modal">
       <div class="modal-head">
-        <h2>Справка: режимы, нормы и баллы</h2>
+        <h2 id="helpModalTitle" style="user-select:none;">Справка: режимы, нормы и баллы</h2>
         <button id="btnCloseHelp" class="btn btn-sm">✕</button>
       </div>
       <div class="modal-body">
@@ -500,7 +610,7 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button id="btnOpenStressFromHelp" class="btn btn-sm" type="button">Открыть стенд стресс-тестов</button>
+        <button id="btnOpenStressFromHelp" class="btn btn-sm hidden" data-debug-only="1" type="button">Открыть стенд стресс-тестов</button>
         <button id="btnOkHelp" class="btn btn-primary btn-sm">Понятно</button>
       </div>
     </div>
@@ -539,7 +649,7 @@
       </div>
       <div class="modal-body">
         <div class="detail-hint">
-          Проверка качества на <b>3 эталонах</b> (чистая проза, сырой перевод, 10 намеренных ошибок от 1-го лица) + <b>6 ловушках фильтров</b>. Локальный прогон бесплатный и занимает меньше секунды; живой прогон Слоя 2 делает 4 коротких запроса к подключённому API (~€0,001).
+          Проверка качества на <b>3 эталонах</b> (чистая проза, сырой перевод, 10 намеренных ошибок от 1-го лица) + <b>8 ловушках фильтров</b>. Локальный прогон бесплатный и занимает меньше секунды; живой прогон Слоя 2 делает 4 коротких запроса к подключённому API (~€0,001).
         </div>
 
         <div class="stress-actions">
@@ -599,6 +709,7 @@
   <script src="js/engine.js"></script>
   <script src="js/manuscript.js"></script>
   <script src="js/export.js"></script>
+  <script src="js/books.js"></script>
   <script src="js/ai.js"></script>
   <script src="js/stresstest.js"></script>
   <script src="js/ui.js"></script>
