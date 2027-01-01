@@ -106,6 +106,10 @@
           <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           Справка и расшифровка баллов
         </button>
+        <button id="menuOpenStress" class="menu-item">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M9 3h6"/><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg>
+          Стенд стресс-тестов
+        </button>
       </div>
     </div>
   </header>
@@ -163,6 +167,9 @@
         <button id="btnAiAudit" class="btn btn-ai" title="Глубокая смысловая проверка всей главы через подключённый API">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
           ИИ-аудит
+        </button>
+        <button id="btnFullAi" class="btn btn-ai-outline" title="Полная проверка (Слой 2): Правописание + ИИ-аудит по очереди в 1 клик">
+          Полная
         </button>
       </div>
     </section>
@@ -489,7 +496,7 @@
         </div>
       </div>
       <div class="modal-foot">
-        <span style="font-size:12px;color:var(--text-muted);">Локальная проверка (Слой 1) работает бесплатно и прямо в вашем браузере.</span>
+        <button id="btnOpenStressFromHelp" class="btn btn-sm" type="button">Открыть стенд стресс-тестов</button>
         <button id="btnOkHelp" class="btn btn-primary btn-sm">Понятно</button>
       </div>
     </div>
@@ -514,10 +521,53 @@
   <div id="toast" class="toast"></div>
 
 
+
+  <!-- MODAL: STRESS TEST BENCH (Шаг 3.4) -->
+  <div id="stressModal" class="modal-backdrop">
+    <div class="modal help-modal">
+      <div class="modal-head">
+        <h2>Стенд стресс-тестов (Слой 1 + Слой 2)</h2>
+        <button id="btnCloseStress" class="btn btn-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="detail-hint">
+          Проверка качества на <b>3 эталонах</b> (чистая проза, сырой перевод, 10 намеренных ошибок от 1-го лица) + <b>6 ловушках фильтров</b>. Локальный прогон бесплатный и занимает меньше секунды; живой прогон Слоя 2 делает 4 коротких запроса к подключённому API (~€0,001).
+        </div>
+
+        <div class="stress-actions">
+          <button id="btnRunStressLocal" class="btn btn-primary btn-sm" type="button">Прогнать Слой 1 + фильтры (0 ₽)</button>
+          <button id="btnRunStressLive" class="btn btn-ai btn-sm" type="button">Прогнать Слой 2 (живой API)</button>
+          <button id="btnCancelStressLive" class="btn btn-sm hidden" type="button">Остановить</button>
+        </div>
+
+        <div id="stressProgress" class="ai-progress hidden">
+          <div class="ai-progress-top">
+            <span id="stressProgressText">Запускаю стресс-тест...</span>
+          </div>
+          <div class="progress-track"><div id="stressProgressFill" class="progress-fill"></div></div>
+        </div>
+
+        <div id="stressResults" class="stress-results">
+          <div class="empty-note">Нажмите «Прогнать Слой 1 + фильтры», чтобы мгновенно проверить движок и анти-галлюцинационный фильтр.</div>
+        </div>
+
+        <div class="stress-bench-section">
+          <div class="menu-label" style="padding:0;">Эталонные отрывки (можно загрузить в редактор и посмотреть глазами)</div>
+          <div id="stressBenchList" class="stress-bench-list"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnCopyStressReport" class="btn btn-sm" type="button">Скопировать отчёт (без ключа)</button>
+        <button id="btnOkStress" class="btn btn-primary btn-sm" type="button">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Модули приложения (строгий порядок загрузки) -->
   <script src="js/dictionaries.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/ai.js"></script>
+  <script src="js/stresstest.js"></script>
   <script src="js/ui.js"></script>
 </body>
 </html>
