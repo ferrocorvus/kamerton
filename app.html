@@ -294,6 +294,7 @@
         <span id="sheetIssuePos" style="font-size:12px;color:var(--text-muted);"></span>
       </div>
       <div style="display:flex;align-items:center;gap:5px;">
+        <button id="btnSheetExpand" class="btn btn-sm" title="Развернуть / свернуть окно правки">⤢</button>
         <button id="btnSheetPrev" class="btn btn-sm" title="Предыдущая">←</button>
         <button id="btnSheetNext" class="btn btn-sm" title="Следующая">→</button>
         <button id="btnSheetClose" class="btn btn-sm" title="Закрыть">✕</button>
@@ -383,8 +384,13 @@
         </div>
 
         <div style="display:flex;flex-direction:column;gap:5px;">
+          <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">«Под мой голос» — образец вашего стиля (2–3 эталонных абзаца, опционально)</label>
+          <textarea id="apiVoiceSampleInput" class="field-textarea" style="min-height:86px;font-family:var(--font-editorial);font-size:13.5px;" placeholder="Вставьте 2–3 абзаца текста, звучание которых вы считаете идеальным — ИИ будет подстраивать «Живые варианты» и аудит под ваш ритм и интонацию..."></textarea>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:5px;">
           <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">Дополнительная инструкция по стилю (опционально)</label>
-          <textarea id="apiStyleInput" class="field-textarea" style="min-height:70px;font-family:var(--font-ui);font-size:13px;"></textarea>
+          <textarea id="apiStyleInput" class="field-textarea" style="min-height:60px;font-family:var(--font-ui);font-size:13px;"></textarea>
         </div>
 
         <div id="apiTestStatus" style="font-size:12.5px;"></div>
