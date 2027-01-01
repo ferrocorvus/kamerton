@@ -37,10 +37,7 @@
     PROFANITY_WHITELIST,
     BROKEN_PROFANITY_MAP,
     PROFANITY_RULES,
-    STEM_PROTECT,
-    NON_VERB_PAST,
-    NON_VERB_PRES,
-    SUBORD_RE
+    STEM_PROTECT
   } = K.Dict;
 
   /* ==========================================================================
@@ -765,7 +762,6 @@
       // 3. Rhythm, Tense-shift & Tautologies (с подсветкой конкретных слов в абзацных метках)
       const sents = splitSentences(text);
       let gerundStreak = 0, gerundStreakHls = [], recipeStreak = 1, recipeHls = [], telegraphStreak = 0, telegraphHls = [], anaphoraStreak = 1, anaphoraHls = [], multiGerundAdded = false;
-      const pastVerbHits = [], presVerbHits = [];
 
       for (let sIdx = 0; sIdx < sents.length; sIdx++) {
         const s = sents[sIdx];
@@ -877,27 +873,6 @@
           }
         }
 
-        // Умный детектор «Скачок времени?» (главные части авторских фраз + точные координаты глаголов)
-        if (modeCfg.enableTenseShift && !isDlgPara && getSpanTypeAt(p.spans, s.start) === 'narration') {
-          const maskedQuotes = s.text.replace(/«[^»]*»|"[^"]*"/g, m => ' '.repeat(m.length));
-          const subMatch = maskedQuotes.match(SUBORD_RE);
-          const mainClause = subMatch ? maskedQuotes.slice(0, subMatch.index) : maskedQuotes;
-          const vRe = /[а-яёА-ЯЁ]{3,}/g;
-          let vm;
-          while ((vm = vRe.exec(mainClause)) !== null) {
-            const w = vm[0];
-            if (w !== w.toLowerCase() || STOP_WORDS.has(w)) continue;
-            const vStart = base + s.start + vm.index, vEnd = vStart + w.length;
-            if (!NON_VERB_PAST.has(w) && /(?:ал|ял|ил|ел|ул|ол|ала|яла|ила|ела|ула|ола|али|яли|или|ели|ули|оли|ался|ялся|ился|елся|улся|алась|ялась|илась|елась|улась|ались|ялись|ились|елись|улись)$/.test(w)) {
-              pastVerbHits.push({ start: vStart, end: vEnd, text: w });
-            } else if (!NON_VERB_PRES.has(w) && /(?:ает|яет|иет|ует|ет|ит|ут|ют|ится|ется|аются|ются|ятся|ается|яется|уется|ивается|ывается)$/.test(w)) {
-              if (!/(?:нет|вет|кет|лет|рет|сет|тет|мет|пет|гет|дит|зит|кит|лит|мит|нит|пит|рит|сит|тит|фит)$/.test(w)) {
-                presVerbHits.push({ start: vStart, end: vEnd, text: w });
-              }
-            }
-          }
-        }
-
         // Tautology Radar (авто-исключение имён + смягчение повторов в диалогах до info)
         const currStems = new Map();
         const swRe = /[а-яёА-ЯЁ*]{4,}/g;
@@ -939,19 +914,6 @@
             addIssue({ category: 'calque', severity: 'warn', shortTitle: 'Калька «горячий» (hot)', start: base + s.start + h.start, end: base + s.start + h.end, paraIdx: p.index, text: h.text, reason: 'Возможная калька с «hot» для внешности/оценки.', suggest: 'Если речь про температуру — игнорируйте; иначе замените.' });
           }
         }
-      }
-
-      if (modeCfg.enableTenseShift && !isDlgPara && pastVerbHits.length >= 2 && presVerbHits.length >= 2) {
-        const pList = pastVerbHits.slice(0, 4).map(x => '«' + x.text + '»').join(', ');
-        const rList = presVerbHits.slice(0, 4).map(x => '«' + x.text + '»').join(', ');
-        addIssue({
-          category: 'rhythm', severity: 'info', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length,
-          badge: 'Скачок времени?', shortTitle: 'Возможный скачок времени (прош./наст.)',
-          text: `Прош.: ${pList} ↔ Наст.: ${rList}`,
-          highlights: [...pastVerbHits, ...presVerbHits].map(x => ({ start: x.start, end: x.end })),
-          reason: `В одном абзаце смешаны глаголы прошедшего (${pList}) и настоящего (${rList}) времени.`,
-          suggest: 'Если это не вставка прямой мысли или общих рассуждений — приведите абзац к единому времени.'
-        });
       }
 
       if (!isDlgPara) {
@@ -1117,7 +1079,8 @@
         return false;
       };
       if (narrWords.length >= 16 && modeCfg.id !== 'article') {
-        if (opts.pov === '1st') {
+        const isFirstPov = opts.pov === '1st';
+        if (isFirstPov) {
           const iProns = findBounded(text, /(я|меня|мне|мной|мною|мой|моя|моё|мое|мои)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
           if (isPronounOverloaded(iProns)) {
             const pct = Math.round((iProns.length / narrWords.length) * 100);
@@ -1127,34 +1090,40 @@
               text: `«я/меня/мне» встречаются ${iProns.length} раз(а) (${pct}%): ${iProns.map(x => x.text).join(', ')}`,
               highlights: iProns.map(x => ({ start: base + x.start, end: base + x.end })),
               reason: `Высокая плотность местоимений 1-го лица (${iProns.length} на ${narrWords.length} сл., ${pct}%) или их скопление в одной фразе.`,
-              suggest: 'Опустите часть «я», где субъект очевиден, или объедините фразы.'
+              suggest: 'Опустите часть «я», где субъект очевиден, но не превращайте речь в телеграфный рапорт.'
             });
           }
-        } else {
-          const mP = findBounded(text, /(он|его|ему|им|нём|нем)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
-          const fP = findBounded(text, /(она|её|ее|ей|ею|ней)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
-          if (isPronounOverloaded(mP)) {
-            const pct = Math.round((mP.length / narrWords.length) * 100);
-            addIssue({
-              category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length,
-              badge: `Онканье (${mP.length}×)`, shortTitle: `Онканье (${mP.length}× на ${narrWords.length} сл.)`,
-              text: `«он/его/ему» встречаются ${mP.length} раз(а) (${pct}%): ${mP.map(x => x.text).join(', ')}`,
-              highlights: mP.map(x => ({ start: base + x.start, end: base + x.end })),
-              reason: `Высокая плотность мужских местоимений (${mP.length} на ${narrWords.length} сл., ${pct}%) или их скопление в одной фразе.`,
-              suggest: 'Объедините пару фраз, опустите лишнее «он» или верните имя героя.'
-            });
-          }
-          if (isPronounOverloaded(fP)) {
-            const pct = Math.round((fP.length / narrWords.length) * 100);
-            addIssue({
-              category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length,
-              badge: `Онаканье (${fP.length}×)`, shortTitle: `Онаканье (${fP.length}× на ${narrWords.length} сл.)`,
-              text: `«она/её/ей» встречаются ${fP.length} раз(а) (${pct}%): ${fP.map(x => x.text).join(', ')}`,
-              highlights: fP.map(x => ({ start: base + x.start, end: base + x.end })),
-              reason: `Высокая плотность женских местоимений (${fP.length} на ${narrWords.length} сл., ${pct}%) или их скопление в одной фразе.`,
-              suggest: 'Объедините пару фраз, опустите лишнее «она» или верните имя героини.'
-            });
-          }
+        }
+        // В 3-м лице — основной фокус, в 1-м лице — второстепенный фокус (остальные персонажи в сцене)
+        const mP = findBounded(text, /(он|его|ему|им|нём|нем)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
+        const fP = findBounded(text, /(она|её|ее|ей|ею|ней)/gi).filter(h => getSpanTypeAt(p.spans, h.start) === 'narration');
+        if (isPronounOverloaded(mP)) {
+          const pct = Math.round((mP.length / narrWords.length) * 100);
+          addIssue({
+            category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length,
+            badge: isFirstPov ? `Фокус «он» (${mP.length}×)` : `Онканье (${mP.length}×)`,
+            shortTitle: isFirstPov ? `Второстепенный фокус «он» (${mP.length}× на ${narrWords.length} сл.)` : `Онканье (${mP.length}× на ${narrWords.length} сл.)`,
+            text: `«он/его/ему» встречаются ${mP.length} раз(а) (${pct}%): ${mP.map(x => x.text).join(', ')}`,
+            highlights: mP.map(x => ({ start: base + x.start, end: base + x.end })),
+            reason: isFirstPov
+              ? `В сцене от 1-го лица слишком высокая плотность «он/его/ему» для другого героя (${mP.length} на ${narrWords.length} сл., ${pct}%).`
+              : `Высокая плотность мужских местоимений (${mP.length} на ${narrWords.length} сл., ${pct}%) или их скопление в одной фразе.`,
+            suggest: 'Объедините пару фраз, опустите лишнее «он» или верните имя героя.'
+          });
+        }
+        if (isPronounOverloaded(fP)) {
+          const pct = Math.round((fP.length / narrWords.length) * 100);
+          addIssue({
+            category: 'tautology', severity: 'warn', isParaLevel: true, paraIdx: p.index, start: base, end: base + text.length,
+            badge: isFirstPov ? `Фокус «она» (${fP.length}×)` : `Онаканье (${fP.length}×)`,
+            shortTitle: isFirstPov ? `Второстепенный фокус «она» (${fP.length}× на ${narrWords.length} сл.)` : `Онаканье (${fP.length}× на ${narrWords.length} сл.)`,
+            text: `«она/её/ей» встречаются ${fP.length} раз(а) (${pct}%): ${fP.map(x => x.text).join(', ')}`,
+            highlights: fP.map(x => ({ start: base + x.start, end: base + x.end })),
+            reason: isFirstPov
+              ? `В сцене от 1-го лица слишком высокая плотность «она/её/ей» для другой героини (${fP.length} на ${narrWords.length} сл., ${pct}%).`
+              : `Высокая плотность женских местоимений (${fP.length} на ${narrWords.length} сл., ${pct}%) или их скопление в одной фразе.`,
+            suggest: 'Объедините пару фраз, опустите лишнее «она» или верните имя героини.'
+          });
         }
       }
       if (modeCfg.enableEpithets) {
@@ -1413,14 +1382,39 @@
       }
     }
 
-    // Merge Layer 2 Deep AI Issues
+    // Merge Layer 2 Deep AI Issues (точная привязка к абзацу + откат к поиску по тексту после правок)
     if (Array.isArray(deepAiIssues)) {
       for (const d of deepAiIssues) {
-        const idx = fullText.indexOf(d.quote);
-        if (idx === -1) continue;
-        const p = paragraphs.find(x => idx >= x.start && idx <= x.end);
-        if (!p) continue;
-        addIssue({ category: 'ai_deep', severity: d.severity || 'warn', shortTitle: d.title || 'Смысловой ИИ-аудит', start: idx, end: idx + d.quote.length, paraIdx: p.index, text: d.quote, reason: d.reason, suggest: d.suggest || 'Рекомендация ИИ-аудита.', replace: d.replace, chips: d.replace ? [d.replace] : [] });
+        if (!d || !d.quote) continue;
+        let p = null;
+        let idx = -1;
+        if (typeof d.paraIndex === 'number' && paragraphs[d.paraIndex]) {
+          const cand = paragraphs[d.paraIndex];
+          const relPos = cand.text.indexOf(d.quote);
+          if (relPos !== -1) {
+            p = cand;
+            idx = cand.start + relPos;
+          }
+        }
+        if (idx === -1) {
+          idx = fullText.indexOf(d.quote);
+          if (idx === -1) continue;
+          p = paragraphs.find(x => idx >= x.start && idx <= x.end);
+          if (!p) continue;
+        }
+        addIssue({
+          category: 'ai_deep',
+          severity: d.severity || 'warn',
+          shortTitle: d.title || 'Смысловой ИИ-аудит',
+          start: idx,
+          end: idx + d.quote.length,
+          paraIdx: p.index,
+          text: d.quote,
+          reason: d.reason,
+          suggest: d.suggest || 'Рекомендация ИИ-аудита.',
+          replace: d.replace,
+          chips: d.replace ? [d.replace] : []
+        });
       }
     }
 

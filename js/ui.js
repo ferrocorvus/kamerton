@@ -82,10 +82,11 @@
     el.btnAiAudit.disabled = true;
 
     try {
-      const { found, avgScore, summary } = await K.AI.runDeepAuditChunks({
+      const { found, summary, verdictMeta, droppedCount } = await K.AI.runDeepAuditChunks({
         bodyParas,
         mode: getMode(),
         preset: getPreset(),
+        opts: state.opts,
         api: state.api,
         signal: state.aiAbort.signal,
         onProgress: (pct, label) => {
@@ -95,10 +96,20 @@
       });
 
       state.deepAiIssues = found;
-      state.deepAiVerdict = { score: avgScore, summary };
+      state.deepAiVerdict = {
+        status: (verdictMeta && verdictMeta.status) || (found.length ? 'warn' : 'ok'),
+        label: (verdictMeta && verdictMeta.label) || (found.length ? 'Есть правки' : 'Чисто'),
+        errorCount: (verdictMeta && verdictMeta.errorCount) || 0,
+        warnCount: (verdictMeta && verdictMeta.warnCount) || 0,
+        keptCount: found.length,
+        droppedCount: droppedCount || 0,
+        model: state.api.model,
+        summary
+      };
       state.activeCategories.add('ai_deep');
       runAnalysis(true);
-      showToast(`ИИ-аудит завершён · замечаний: ${found.length}`);
+      const dropNote = droppedCount > 0 ? ` · отсеяно фильтром: ${droppedCount}` : '';
+      showToast(`ИИ-аудит завершён · замечаний: ${found.length}${dropNote}`);
     } catch (err) {
       if (err.name === 'AbortError') showToast('Аудит остановлен');
       else showToast('Ошибка API: ' + err.message);
@@ -208,10 +219,8 @@
     const { stats, issues } = state.analysis;
     const rows = stats.diagnosticRows || [];
     const localRisk = stats.aiRisk;
-
-    const aiRisk = state.deepAiVerdict
-      ? Math.round(localRisk * 0.45 + state.deepAiVerdict.score * 0.55)
-      : localRisk;
+    // Единое окно, но независимые метрики: Слой 1 (кольцо) больше не смешивается со Слоем 2
+    const aiRisk = localRisk;
     const liveliness = Math.max(0, 100 - aiRisk);
 
     const r = 32, circ = 2 * Math.PI * r;
@@ -236,12 +245,9 @@
     } else if (aiRisk > 0) {
       title = 'Звучит как живой автор';
     }
-    const localPart = activePenRows.length
-      ? `Локально снято ${localRisk} б.: ` + activePenRows.map(row => `${row.label.toLowerCase()} (−${row.penalty})`).join(', ') + '.'
-      : 'Локальная проверка: все показатели стиля и ритма в норме.';
-    const penaltySummary = state.deepAiVerdict
-      ? `${localPart} Итоговый балл объединяет локальную проверку (45%) и ИИ-аудит (55%).`
-      : localPart;
+    const penaltySummary = activePenRows.length
+      ? `Слой 1 снял ${localRisk} б.: ` + activePenRows.map(row => `${row.label.toLowerCase()} (−${row.penalty})`).join(', ') + '.'
+      : 'Слой 1: все показатели стиля и ритма в норме.';
 
     const autoNamesNote = stats.autoProperNames && stats.autoProperNames.length
       ? ` Авто-защита имён: ${stats.autoProperNames.length}.`
@@ -269,7 +275,12 @@
           <span style="color:var(--text-muted);">${escapeHtml(autoNamesNote)} Нажмите на любую строку таблицы ниже, чтобы отфильтровать находки.</span>
         </p>
         ${state.deepAiVerdict ? `
-          <div class="verdict-ai-box"><strong>ИИ-аудит (${escapeHtml(state.api.model)} · риск ${state.deepAiVerdict.score}%):</strong> ${escapeHtml(state.deepAiVerdict.summary)} <span style="color:var(--text-muted);">(Итоговый риск = 45% локальный + 55% ИИ-аудит.)</span></div>
+          <div class="verdict-ai-box">
+            <strong>ИИ-аудит (${escapeHtml(state.deepAiVerdict.model || state.api.model)} · ${escapeHtml(state.deepAiVerdict.label)}):</strong>
+            ${escapeHtml(state.deepAiVerdict.summary)}
+            <span style="color:var(--text-muted);">(${state.deepAiVerdict.keptCount} зам.${state.deepAiVerdict.droppedCount ? ` · анти-галлюцинация отсеяла: ${state.deepAiVerdict.droppedCount}` : ''})</span>
+            <button type="button" class="link-btn js-copy-techlog" style="margin-left:8px;">Скопировать техлог ИИ</button>
+          </div>
         ` : ''}
       </div>
     `;
@@ -282,8 +293,7 @@
 
     const statusBadge = (row) => {
       if (row.id === 'ai_deep_row') {
-        const lbl = row.status === 'ok' ? 'Живой' : row.status === 'warn' ? 'Есть правки' : 'Нейро-стиль';
-        return `<span class="lab-badge ${row.status}">${lbl}</span>`;
+        return `<span class="lab-badge ${row.status}">${escapeHtml(row.badgeLabel || 'Проверено')}</span>`;
       }
       if (!row.affectsScore) {
         if (row.status === 'ok') return `<span class="lab-badge ok">Чисто</span>`;
@@ -297,16 +307,18 @@
 
     const displayRows = [...rows];
     if (state.deepAiVerdict) {
-      const ds = state.deepAiVerdict.score;
+      const dv = state.deepAiVerdict;
       const dCnt = issues.filter(i => i.category === 'ai_deep').length;
+      const filterNote = dv.droppedCount > 0 ? ` · отсеяно: ${dv.droppedCount}` : '';
       displayRows.push({
         id: 'ai_deep_row',
-        label: `ИИ-аудит (${state.api.model})`,
-        sub: 'смысловая проверка всей главы (55% веса в кольце)',
-        value: `риск ${ds}%`,
-        detail: `${dCnt} зам.`,
-        norm: '≤ 20%',
-        status: ds <= 20 ? 'ok' : ds <= 50 ? 'warn' : 'err',
+        label: `ИИ-аудит (${dv.model || state.api.model})`,
+        sub: `смысловая проверка (Слой 2, независимо от кольца${filterNote})`,
+        value: dCnt === 0 ? 'Чисто' : `${dCnt} зам.`,
+        detail: dv.errorCount ? `крит.: ${dv.errorCount} · вним.: ${dv.warnCount}` : 'без грубых сбоев',
+        norm: '0 крит.',
+        status: dv.status || 'ok',
+        badgeLabel: dv.label || 'Проверено',
         penalty: 0,
         affectsScore: false,
         cats: ['ai_deep']
@@ -990,7 +1002,16 @@
   if (el.btnCloseHelp) el.btnCloseHelp.addEventListener('click', closeHelpModal);
   if (el.btnOkHelp) el.btnOkHelp.addEventListener('click', closeHelpModal);
   if (el.helpModal) el.helpModal.addEventListener('click', (e) => { if (e.target === el.helpModal) closeHelpModal(); });
-  el.verdictRow.addEventListener('click', (e) => { if (e.target.closest('.js-open-help')) openHelpModal(); });
+  el.verdictRow.addEventListener('click', (e) => {
+    if (e.target.closest('.js-open-help')) { openHelpModal(); return; }
+    if (e.target.closest('.js-copy-techlog')) {
+      const txt = K.AI && K.AI.formatTechLogText ? K.AI.formatTechLogText(state.api.key) : '';
+      if (!txt) { showToast('Техлог пока пуст — сначала запустите ИИ-аудит'); return; }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => showToast('Техлог ИИ (без ключа) скопирован')).catch(() => fallbackCopy(txt));
+      } else fallbackCopy(txt);
+    }
+  });
 
   // File import (.txt, .md, .fb2 в UTF-8/Windows-1251, .docx)
   el.fileInput.addEventListener('change', async (e) => {
@@ -1126,7 +1147,7 @@
       `- **Применено правок:** авточистка — ${s.autoFixed}, вручную — ${s.manualFixes}, через ИИ — ${s.aiFixes}, скрыто — ${s.ignored}`
     ];
     if (state.deepAiVerdict) {
-      lines.push(`- **ИИ-аудит (${state.api.model}):** риск ИИ ${state.deepAiVerdict.score}% — ${state.deepAiVerdict.summary}`);
+      lines.push(`- **ИИ-аудит (${state.deepAiVerdict.model || state.api.model}):** ${state.deepAiVerdict.label} (${state.deepAiVerdict.keptCount} зам.) — ${state.deepAiVerdict.summary}`);
     }
     return lines.join('\n');
   }
@@ -1160,7 +1181,7 @@
       </div>
       <div class="detail-hint">
         <b>Правки за сессию:</b> авточистка — <b>${s.autoFixed}</b> · вручную — <b>${s.manualFixes}</b> · через ИИ — <b>${s.aiFixes}</b> · скрыто — <b>${s.ignored}</b>.
-        ${state.deepAiVerdict ? `<br><br><b>ИИ-аудит (${escapeHtml(state.api.model)}):</b> риск ${state.deepAiVerdict.score}% — ${escapeHtml(state.deepAiVerdict.summary)}` : ''}
+        ${state.deepAiVerdict ? `<br><br><b>ИИ-аудит (${escapeHtml(state.deepAiVerdict.model || state.api.model)}):</b> ${escapeHtml(state.deepAiVerdict.label)} (${state.deepAiVerdict.keptCount} зам.) — ${escapeHtml(state.deepAiVerdict.summary)}` : ''}
       </div>
     `;
     el.reportModal.classList.add('open');
