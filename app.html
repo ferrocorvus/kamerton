@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Камертон — Инспектор живого текста (v4.2.1)</title>
+  <title>Камертон — Инспектор живого текста (v4.2.2)</title>
   <meta name="theme-color" content="#0e0f12" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
@@ -19,7 +19,7 @@
       </div>
       <div class="brand-text">
         <h1 class="brand-title">Камертон</h1>
-        <span class="brand-sub">инспектор живого текста · v4.2.1</span>
+        <span class="brand-sub">инспектор живого текста · v4.2.2</span>
       </div>
     </div>
 
@@ -170,7 +170,6 @@
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
           Отменить правку
         </button>
-        <button id="btnReaderSettingsXray" class="btn btn-sm" type="button" title="Шрифт, выравнивание и цвет бумаги" aria-label="Настройки чтения">Аа</button>
         <button id="btnSessionReport" class="btn btn-sm" type="button" title="Сравнить Было → Стало и скопировать отчёт">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           <span id="sessionReportBtnLabel">Отчёт по главе</span>
@@ -246,7 +245,13 @@
 
     <!-- X-RAY VIEW -->
     <section id="viewXray" class="xray-grid hidden">
-      <div id="chapterPaper" class="paper"></div>
+      <div class="paper-card">
+        <div class="paper-meta">
+          <span class="paper-meta-label">Лист проверки</span>
+          <button id="btnReaderSettingsXray" class="btn btn-ghost btn-sm" type="button" title="Шрифт, выравнивание и цвет бумаги" aria-label="Настройки чтения">Аа</button>
+        </div>
+        <div id="chapterPaper" class="paper"></div>
+      </div>
 
       <aside class="sidebar">
         <!-- Desktop Inspector -->
@@ -634,6 +639,23 @@
           <button class="btn btn-sm" data-report-dl="txt" type="button">Скачать .txt</button>
         </div>
         <button id="btnOkReport" class="btn btn-sm" type="button">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: STYLED IN-APP CONFIRMATION (вместо системного confirm браузера) -->
+  <div id="confirmModal" class="modal-backdrop" style="z-index:150;">
+    <div class="modal confirm-modal">
+      <div class="modal-head">
+        <h2 id="confirmModalTitle">Подтвердите действие</h2>
+        <button id="btnCloseConfirm" class="btn btn-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmModalText" class="confirm-text"></p>
+      </div>
+      <div class="modal-foot">
+        <button id="btnConfirmCancel" class="btn btn-sm" type="button">Отмена</button>
+        <button id="btnConfirmOk" class="btn btn-primary btn-sm" type="button">Продолжить</button>
       </div>
     </div>
   </div>
