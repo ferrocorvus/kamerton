@@ -283,42 +283,43 @@
     let raw = String(it.target_word || '').trim();
     if (!raw) {
       const src = `${it.title || ''} ${it.reason || ''}`;
-      const m = src.match(/[«"']([а-яёА-ЯЁa-zA-Z-]{2,32}(?:\s+[а-яёА-ЯЁa-zA-Z-]{2,20})?)[»"']/);
+      const m = src.match(/[«"']([а-яёА-ЯЁa-zA-Z*-]{2,32}(?:\s+[а-яёА-ЯЁa-zA-Z*-]{2,20})?)[»"']/);
       if (m) raw = m[1].trim();
     }
     return raw.replace(/^[«"'(\s.,:;!?-]+|[»"') \s.,:;!?-]+$/g, '').trim();
   }
 
-  function countTargetOccurrencesInWindow(targetWord, chunkParas, chunkPos) {
+  function countTargetOccurrencesInWindow(targetWord, chunkParas, chunkPos, wholeChunk = false) {
     const clean = targetWord.toLowerCase().replace(/ё/g, 'е').trim();
     if (!clean) return 0;
 
+    const fromIdx = wholeChunk ? 0 : Math.max(0, chunkPos - 3);
+    const toIdx = wholeChunk ? chunkParas.length - 1 : Math.min(chunkParas.length - 1, chunkPos + 3);
     const parts = [];
-    if (chunkPos > 0) parts.push(chunkParas[chunkPos - 1].text);
-    parts.push(chunkParas[chunkPos].text);
-    if (chunkPos + 1 < chunkParas.length) parts.push(chunkParas[chunkPos + 1].text);
+    for (let k = fromIdx; k <= toIdx; k++) parts.push(chunkParas[k].text);
     const windowText = parts.join(' ').toLowerCase().replace(/ё/g, 'е');
 
     if (/\s+/.test(clean)) {
       const esc = (K.Utils && K.Utils.escapeRegex)
         ? K.Utils.escapeRegex(clean)
         : clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`(?:^|[^а-яёa-z])${esc}(?=$|[^а-яёa-z])`, 'gi');
+      const re = new RegExp(`(?:^|[^а-яёa-z*])${esc}(?=$|[^а-яёa-z*])`, 'gi');
       return (windowText.match(re) || []).length;
     }
 
-    const words = windowText.match(/[а-яёa-z]+/g) || [];
+    const words = windowText.match(/[а-яёa-z*]+/g) || [];
     if (clean.length < 4) {
       let c = 0;
       for (const w of words) if (w === clean) c++;
       return c;
     }
     const stemFn = (K.Utils && K.Utils.stemRu) ? K.Utils.stemRu : (w) => w;
-    const targetStem = stemFn(clean);
+    const normMask = (w) => w.replace(/\*/g, 'a');
+    const targetStem = stemFn(normMask(clean));
     let count = 0;
     for (const w of words) {
       if (w.length < 3) continue;
-      if (w === clean || stemFn(w) === targetStem) count++;
+      if (w === clean || stemFn(normMask(w)) === targetStem) count++;
     }
     return count;
   }
@@ -366,7 +367,8 @@
           dropped.push({ quote: hit.matchedQuote, title, reason, dropReason: 'missing_target_word' });
           continue;
         }
-        const occ = countTargetOccurrencesInWindow(targetWord, chunkParas, hit.chunkPos);
+        const isChapterScope = /(в\s+главе|по\s+тексту|по\s+главе|несколько\s+раз|третье|четв[её]ртое|к\s+финалу)/i.test(reason);
+        const occ = countTargetOccurrencesInWindow(targetWord, chunkParas, hit.chunkPos, isChapterScope);
         if (occ < 2) {
           dropped.push({
             quote: hit.matchedQuote,
@@ -822,7 +824,7 @@ ${whole
     const SPELL_TEMP = 0.0;
     const startedAt = Date.now();
     const techLog = {
-      version: '4.1',
+      version: '4.2.1',
       timestamp: new Date().toISOString(),
       task: 'spelling',
       provider: api.provider || 'unknown',
@@ -960,7 +962,7 @@ ${chunkText}`;
     const startedAt = Date.now();
 
     const techLog = {
-      version: '4.1',
+      version: '4.2.1',
       timestamp: new Date().toISOString(),
       task: 'deep_audit',
       provider: api.provider || 'unknown',
@@ -1127,7 +1129,7 @@ ${chunkText}`;
 
   function formatFullTechLogText({ analysis, mode, preset, opts, api }) {
     const payload = {
-      kamertonVersion: '4.1',
+      kamertonVersion: '4.2.1',
       exportedAt: new Date().toISOString(),
       config: {
         mode: mode ? mode.id : 'prose',
@@ -1188,7 +1190,7 @@ ${chunkText}`;
     for (const secret of keysToMask) {
       if (secret && secret.length >= 6) json = json.split(secret).join('[REDACTED_KEY]');
     }
-    return `### Техлог Камертон v4.1 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return `### Техлог Камертон v4.2.1 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   function formatTechLogText(secretKeyToMask) {

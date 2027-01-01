@@ -230,6 +230,24 @@
       actual: cutWarnOk && !safeCheck.shrunk ? `поймано (−${cutTest.kept[0].shrinkPct}%) · бережная OK ✓` : `warn:${cutTest.kept[0]?.factWarning || 'нет'}`
     });
 
+    // 9. Тавтология со звёздочкой (*) — слово вроде «бл*стер / бл*стером» не отсеивается как foundCount: 0
+    const maskParas = [
+      { index: 0, text: 'Этот упрямый бл*стер снова подвёл на самом повороте.' },
+      { index: 1, text: '— Выбрось старый бл*стером и возьми нормальный, — буркнул он.' }
+    ];
+    const maskRes = K.AI.verifyAndFilterAuditIssues([{
+      quote: 'Этот упрямый бл*стер снова подвёл на самом повороте.',
+      kind: 'tautology',
+      target_word: 'бл*стер',
+      title: 'Повтор слова',
+      reason: 'Слово «бл*стер» повторяется в соседних абзацах.'
+    }], maskParas);
+    unitChecks.push({
+      name: 'Фильтр тавтологий: корректно считает слова со звёздочкой (*) и падежами',
+      pass: maskRes.kept.length === 1 && maskRes.dropped.length === 0,
+      actual: `kept:${maskRes.kept.length}, dropped:${maskRes.dropped.length}`
+    });
+
     const allBenchPass = benchmarkResults.every(b => b.pass);
     const allUnitsPass = unitChecks.every(u => u.pass);
 
@@ -334,7 +352,7 @@
 
   function formatReportText(localReport, liveReport, secretKey) {
     const payload = {
-      kamertonVersion: '4.1',
+      kamertonVersion: '4.2.1',
       type: 'stress_test_report',
       local: localReport || null,
       liveAi: liveReport || null
@@ -343,7 +361,7 @@
     if (secretKey && secretKey.length >= 6) {
       json = json.split(secretKey).join('[REDACTED_KEY]');
     }
-    return `### Отчёт стресс-теста Камертон v4.1 (без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return `### Отчёт стресс-теста Камертон v4.2.1 (без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   K.StressTest = {

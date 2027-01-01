@@ -285,7 +285,7 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     btnApiModal: $('btnApiModal'), apiDot: $('apiDot'),
-    btnReaderSettings: $('btnReaderSettings'), readerPopover: $('readerPopover'),
+    btnReaderSettings: $('btnReaderSettings'), btnReaderSettingsXray: $('btnReaderSettingsXray'), readerPopover: $('readerPopover'),
     btnFontDec: $('btnFontDec'), btnFontInc: $('btnFontInc'), readerFontLabel: $('readerFontLabel'),
     btnTheme: $('btnTheme'), iconSun: $('iconSun'), iconMoon: $('iconMoon'),
     btnMenu: $('btnMenu'), menuPopover: $('menuPopover'),
@@ -369,6 +369,16 @@
       node.classList.toggle('hidden', !state.debugMode);
     });
   }
+
+  // Авто-блокировка прокрутки фона при открытии любого модального окна или шторки
+  function syncModalScrollLock() {
+    const anyOpen = Boolean(document.querySelector('.modal-backdrop.open, .bottom-sheet.open'));
+    document.body.classList.toggle('modal-open', anyOpen);
+  }
+  const modalLockObs = new MutationObserver(syncModalScrollLock);
+  document.querySelectorAll('.modal-backdrop, .bottom-sheet').forEach(node => {
+    modalLockObs.observe(node, { attributes: true, attributeFilter: ['class'] });
+  });
 
   function syncMenuLabels() {
     const pov = POV_MODES[state.opts.pov] || POV_MODES['3rd'];
@@ -1503,7 +1513,7 @@
       blocks.push(`
         <div class="stress-card ${unitsPass ? 'pass' : 'fail'}">
           <div class="stress-card-head">
-            <span>Фильтры Слоя 2 и анти-галлюцинация (6 ловушек)</span>
+            <span>Фильтры Слоя 2 и анти-галлюцинация (${local.units.length} ловушек)</span>
             <span class="${unitsPass ? 'stress-pill-pass' : 'stress-pill-fail'}">${loc.units.filter(u => u.pass).length}/${loc.units.length} PASS</span>
           </div>
           <div class="stress-check-list">
@@ -1583,14 +1593,19 @@
 
   el.modeSegmented.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-mode]');
-    if (!btn) return;
+    if (!btn || btn.dataset.mode === state.modeId) return;
+    const nextMode = MODES[btn.dataset.mode];
     const hadAi = Boolean(state.deepAiVerdict);
+    if (hadAi && nextMode && !confirm(`Переключить режим на «${nextMode.name}»?\n\nТекущий ИИ-аудит будет сброшен (у нового режима другие правила), но «Правописание» сохранится.`)) {
+      return;
+    }
     state.modeId = btn.dataset.mode;
-    state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
+    state.deepAiIssues = []; state.deepAiVerdict = null;
+    if (state.xrayLayer === 'ai_deep') state.xrayLayer = 'all';
     el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
     saveOpts(); syncMenuLabels();
     if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
-    showToast(hadAi ? `Режим: ${getMode().name} (ИИ-аудит сброшен под новый режим)` : `Режим: ${getMode().name}`);
+    showToast(hadAi ? `Режим: ${getMode().name} (ИИ-аудит сброшен, Правописание сохранено)` : `Режим: ${getMode().name}`);
   });
 
   el.tabEditor.addEventListener('click', () => setTab('editor'));
@@ -1872,17 +1887,26 @@
     updateLiveCounter(); renderDashboard(); setTab('editor');
   });
 
-  // Theme & Reader Settings (Аа: шрифт, выравнивание, палитра бумаги)
+  // Theme (весь сайт: Тёмная/Светлая) & Reader Settings (Аа: только лист текста)
   function applyTheme(t) {
-    const valid = ['dark', 'light', 'sepia', 'contrast'].includes(t) ? t : 'dark';
+    const valid = t === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', valid);
-    state.reader.theme = valid;
-    const isDarkLike = valid === 'dark' || valid === 'contrast';
-    el.iconSun.classList.toggle('hidden', !isDarkLike);
-    el.iconMoon.classList.toggle('hidden', isDarkLike);
+    const isDark = valid === 'dark';
+    el.iconSun.classList.toggle('hidden', !isDark);
+    el.iconMoon.classList.toggle('hidden', isDark);
     try { localStorage.setItem(K_THEME, valid); } catch (e) {}
     syncReaderUi();
     if (state.analysis) requestAnimationFrame(renderRhythmChart);
+  }
+
+  function applyPaperTheme(p) {
+    const valid = ['auto', 'light', 'sepia', 'dark', 'contrast'].includes(p) ? p : 'auto';
+    state.reader.paper = valid;
+    const targets = [el.sourceText, el.chapterPaper].filter(Boolean);
+    for (const node of targets) {
+      if (valid === 'auto') node.removeAttribute('data-paper');
+      else node.setAttribute('data-paper', valid);
+    }
   }
 
   function applyReaderSettings() {
@@ -1890,8 +1914,10 @@
     const al = state.reader.align === 'justify' ? 'justify' : 'left';
     state.reader.fontSize = fs;
     state.reader.align = al;
+    if (!state.reader.paper) state.reader.paper = 'auto';
     document.documentElement.style.setProperty('--reader-font-size', fs + 'px');
     document.documentElement.style.setProperty('--reader-text-align', al);
+    applyPaperTheme(state.reader.paper);
     try { localStorage.setItem(K_READER, JSON.stringify(state.reader)); } catch (e) {}
     syncReaderUi();
   }
@@ -1900,32 +1926,76 @@
     if (el.readerFontLabel) el.readerFontLabel.textContent = `${state.reader.fontSize} px`;
     if (el.readerPopover) {
       el.readerPopover.querySelectorAll('[data-align]').forEach(b => b.classList.toggle('btn-primary', b.dataset.align === state.reader.align));
-      el.readerPopover.querySelectorAll('[data-rtheme]').forEach(b => b.classList.toggle('active', b.dataset.rtheme === state.reader.theme));
+      el.readerPopover.querySelectorAll('[data-paper-opt]').forEach(b => b.classList.toggle('active', b.dataset.paperOpt === (state.reader.paper || 'auto')));
     }
   }
 
   el.btnTheme.addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme') || 'dark';
-    applyTheme((cur === 'dark' || cur === 'contrast') ? 'light' : 'dark');
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
   });
 
-  if (el.btnReaderSettings && el.readerPopover) {
-    el.btnReaderSettings.addEventListener('click', (e) => {
-      e.stopPropagation();
-      el.menuPopover.classList.remove('open');
-      el.readerPopover.classList.toggle('open');
-      syncReaderUi();
-    });
+  if (el.readerPopover) {
+    document.body.appendChild(el.readerPopover);
+    let lastReaderAnchor = null;
+
+    function positionReaderPopover(anchor) {
+      if (!anchor) return;
+      const r = anchor.getBoundingClientRect();
+      const popW = Math.min(268, window.innerWidth - 24);
+      let left = r.right - popW;
+      if (left < 12) left = Math.max(12, r.left);
+      if (left + popW > window.innerWidth - 12) left = Math.max(12, window.innerWidth - popW - 12);
+      const top = Math.min(window.innerHeight - 310, Math.max(58, r.bottom + 6));
+      el.readerPopover.style.left = `${Math.round(left)}px`;
+      el.readerPopover.style.right = 'auto';
+      el.readerPopover.style.top = `${Math.round(top)}px`;
+    }
+
+    const readerTriggers = [el.btnReaderSettings, el.btnReaderSettingsXray].filter(Boolean);
+    for (const trig of readerTriggers) {
+      trig.addEventListener('mousedown', (e) => e.preventDefault());
+      trig.addEventListener('click', (e) => {
+        e.stopPropagation();
+        el.menuPopover.classList.remove('open');
+        const wasOpen = el.readerPopover.classList.contains('open') && lastReaderAnchor === trig;
+        if (wasOpen) {
+          el.readerPopover.classList.remove('open');
+          return;
+        }
+        lastReaderAnchor = trig;
+        positionReaderPopover(trig);
+        el.readerPopover.classList.add('open');
+        syncReaderUi();
+      });
+    }
+
+    el.readerPopover.addEventListener('mousedown', (e) => e.preventDefault());
     document.addEventListener('click', (e) => {
-      if (!el.readerPopover.contains(e.target) && e.target !== el.btnReaderSettings) el.readerPopover.classList.remove('open');
+      if (!el.readerPopover.contains(e.target) && !readerTriggers.includes(e.target)) {
+        el.readerPopover.classList.remove('open');
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (el.readerPopover.classList.contains('open') && lastReaderAnchor) positionReaderPopover(lastReaderAnchor);
     });
     el.btnFontDec.addEventListener('click', () => { state.reader.fontSize = Math.round((state.reader.fontSize - 1) * 2) / 2; applyReaderSettings(); });
     el.btnFontInc.addEventListener('click', () => { state.reader.fontSize = Math.round((state.reader.fontSize + 1) * 2) / 2; applyReaderSettings(); });
     el.readerPopover.addEventListener('click', (e) => {
       const ab = e.target.closest('[data-align]');
-      if (ab) { state.reader.align = ab.dataset.align; applyReaderSettings(); return; }
-      const tb = e.target.closest('[data-rtheme]');
-      if (tb) { applyTheme(tb.dataset.rtheme); applyReaderSettings(); }
+      if (ab) {
+        state.reader.align = ab.dataset.align;
+        applyReaderSettings();
+        if (state.activeTab === 'editor' && state.reader.align === 'justify') {
+          showToast('Выравнивание по ширине включено для листа «Рентгена»');
+        }
+        return;
+      }
+      const pb = e.target.closest('[data-paper-opt]');
+      if (pb) {
+        state.reader.paper = pb.dataset.paperOpt;
+        applyReaderSettings();
+      }
     });
   }
 
@@ -2344,7 +2414,11 @@
     }
     const sr = localStorage.getItem(K_READER);
     if (sr) state.reader = { ...state.reader, ...JSON.parse(sr) };
-    applyTheme(localStorage.getItem(K_THEME) || state.reader.theme || 'dark');
+    const savedTheme = localStorage.getItem(K_THEME) || 'dark';
+    if (!state.reader.paper && (savedTheme === 'sepia' || savedTheme === 'contrast')) {
+      state.reader.paper = savedTheme;
+    }
+    applyTheme(savedTheme === 'light' ? 'light' : 'dark');
     applyReaderSettings();
     const sd = localStorage.getItem(K_DRAFT);
     if (sd) el.sourceText.value = sd;
