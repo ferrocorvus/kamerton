@@ -1413,6 +1413,7 @@
           reason: d.reason,
           suggest: d.suggest || 'Рекомендация ИИ-аудита.',
           replace: d.replace,
+          factWarning: d.factWarning || '',
           chips: d.replace ? [d.replace] : []
         });
       }

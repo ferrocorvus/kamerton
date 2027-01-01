@@ -1,16 +1,23 @@
 /* ==========================================================================
    КАМЕРТОН — МОДУЛЬ ИИ-API, СЛОЙ 2 (js/ai.js)
-   Шаг 3.2: строгий корректор «Правописание» (temp: 0.0), стабильный ИИ-аудит
-   (temp: 0.1), вылеченные «Живые варианты» (temp: 0.45, учёт мата со *),
-   анти-галлюцинационные JS-фильтры и единый техлог без API-ключа.
+   Шаг 3.3: стабильный ИИ-аудит (temp: 0.0) + структурный аудит сцен,
+   строгий корректор «Правописание» (temp: 0.0, без дублей тире и noop),
+   «Живые варианты» с 3 глубинами правки, «Под мой голос», «Ещё варианты»
+   без повторов и JS-сверкой фактов «до/после» + единый техлог без ключа.
    ========================================================================== */
 (function (K) {
   'use strict';
 
   const DEFAULT_SYSTEM_PROMPT = 'Отвечай строго валидным JSON без markdown-обёртки, пояснений и лишнего текста.';
+  const WORD_TOKEN_RE = /[а-яёА-ЯЁ*]+(?:-[а-яёА-ЯЁ*]+)*/g;
+
   let lastAuditLog = null;
   let lastSpellingLog = null;
   const lastVariantsLogs = [];
+
+  function countWordsConsistent(text) {
+    return (String(text || '').match(WORD_TOKEN_RE) || []).length;
+  }
 
   function parseJsonRobust(rawText) {
     if (!rawText) throw new Error('Модель вернула пустой ответ.');
@@ -74,7 +81,6 @@
     const q = String(rawQuote || '').trim();
     if (!q) return null;
 
-    // 1) Точный поиск по абзацам чанка
     for (let idx = 0; idx < chunkParas.length; idx++) {
       const p = chunkParas[idx];
       const pos = p.text.indexOf(q);
@@ -91,7 +97,6 @@
       }
     }
 
-    // 2) Мягкий поиск (устойчив к замене «» на "", — на -, ё на е, лишним пробелам)
     const normQ = normalizeWithMap(q).text;
     if (normQ.length < 3) return null;
 
@@ -117,6 +122,74 @@
       }
     }
     return null;
+  }
+
+  /* --------------------------------------------------------------------------
+     JS-сверка фактов «до/после» (имена, цифры, даты, названия в кавычках)
+     -------------------------------------------------------------------------- */
+  function extractFactTokens(str) {
+    const s = String(str || '');
+    const nums = new Set();
+    const quoted = new Set();
+    const names = new Set();
+
+    // 1) Числа и даты (например, 14, 2005, 50)
+    const numRe = /\d+(?:[.,:/-]\d+)*/g;
+    let m;
+    while ((m = numRe.exec(s)) !== null) nums.add(m[0]);
+
+    // 2) Названия в кавычках «...»
+    const qRe = /«([^»]{2,40})»/g;
+    while ((m = qRe.exec(s)) !== null) {
+      const val = m[1].trim();
+      if (val.split(/\s+/).length <= 4) quoted.add(val);
+    }
+
+    // 3) Имена собственные с Заглавной буквы в середине фразы (не после . ! ? … : —)
+    const nameRe = /[А-ЯЁ][а-яё]{2,}/g;
+    const stopSet = (K.Dict && K.Dict.STOP_WORDS) ? K.Dict.STOP_WORDS : new Set();
+    while ((m = nameRe.exec(s)) !== null) {
+      const w = m[0];
+      const lw = w.toLowerCase();
+      if (stopSet.has(lw)) continue;
+      const before = s.slice(0, m.index).trimEnd();
+      if (!before) continue;
+      const lastCh = before.slice(-1);
+      if (/[.!?…:—–-]/.test(lastCh)) continue;
+      names.add(w);
+    }
+
+    return { nums, quoted, names };
+  }
+
+  function checkFactPreservation(origText, newText) {
+    const orig = extractFactTokens(origText);
+    const nextLower = String(newText || '').toLowerCase().replace(/ё/g, 'е');
+    const stemFn = (K.Utils && K.Utils.stemRu) ? K.Utils.stemRu : (w) => w;
+    const nextWords = (nextLower.match(/[а-яa-z0-9]+/g) || []);
+    const nextStems = new Set(nextWords.map(w => (w.length >= 4 ? stemFn(w) : w)));
+
+    const missing = [];
+
+    for (const num of orig.nums) {
+      if (!String(newText || '').includes(num)) missing.push(num);
+    }
+    for (const q of orig.quoted) {
+      const ql = q.toLowerCase().replace(/ё/g, 'е');
+      if (!nextLower.includes(ql)) missing.push(`«${q}»`);
+    }
+    for (const name of orig.names) {
+      const nl = name.toLowerCase().replace(/ё/g, 'е');
+      const st = nl.length >= 4 ? stemFn(nl) : nl;
+      if (!nextLower.includes(nl) && !nextStems.has(st)) {
+        missing.push(name);
+      }
+    }
+
+    return {
+      ok: missing.length === 0,
+      missing: missing.slice(0, 4)
+    };
   }
 
   /* --------------------------------------------------------------------------
@@ -236,6 +309,8 @@
       seen.add(dedupKey);
 
       const severity = raw.severity === 'error' ? 'error' : 'warn';
+      const factCheck = replaceVal ? checkFactPreservation(hit.matchedQuote, replaceVal) : { ok: true, missing: [] };
+
       kept.push({
         quote: hit.matchedQuote,
         paraIndex: hit.paraIndex,
@@ -247,7 +322,8 @@
         target_word: raw.target_word ? String(raw.target_word).trim() : undefined,
         reason: reason || 'Смысловое замечание ИИ-аудита.',
         suggest: raw.suggest ? String(raw.suggest).trim() : 'Рекомендация ИИ-аудита.',
-        replace: replaceVal || undefined
+        replace: replaceVal || undefined,
+        factWarning: factCheck.ok ? '' : `Проверьте факты: пропало ${factCheck.missing.join(', ')}`
       });
     }
 
@@ -266,23 +342,20 @@
     const w2 = extractWordsNorm(replQuote);
     if (!w1.length || !w2.length) return false;
 
-    // Для пунктуации слова вообще не должны меняться!
     if (kind === 'punct') {
-      if (w1.join(' ') !== w2.join(' ')) return true;
-      return false;
+      return w1.join(' ') !== w2.join(' ');
     }
 
-    // Если корректор вдруг раздул или сжал фразу более чем на 2 слова — это правка стиля, а не корректура
-    if (Math.abs(w1.length - w2.length) > 2) return true;
+    // Разрешаем склейку/разбивку короткого междометия или «что бы» -> «чтобы»
+    if (Math.abs(w1.length - w2.length) > 1) return true;
 
-    // Для многословного фрагмента (>= 4 слов) проверяем, что сохранена большая часть слов/основ
     if (w1.length >= 4) {
       const stemFn = (K.Utils && K.Utils.stemRu) ? K.Utils.stemRu : (w) => w;
       const s1 = w1.map(w => (w.length >= 4 ? stemFn(w) : w));
       const s2 = new Set(w2.map(w => (w.length >= 4 ? stemFn(w) : w)));
       let overlap = 0;
       for (const s of s1) if (s2.has(s)) overlap++;
-      if (overlap / s1.length < 0.55) return true;
+      if (overlap / s1.length < 0.65) return true;
     }
     return false;
   }
@@ -329,19 +402,23 @@
         continue;
       }
 
-      // Точное сравнение с оригиналом (пунктуация и регистр здесь важны!)
       if (hit.matchedQuote === replaceVal) {
         dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, dropReason: 'noop_replace' });
         continue;
       }
 
-      // Если единственное отличие — только е/ё, а в Слое 1 уже включена Ё-фикация, не дублируем мелочь
+      // Не дублируем авточистку пробела после тире «—Слово» -> «— Слово» (уже чинит Слой 1 в 1 клик)
+      if (hit.matchedQuote.replace(/([—–])([А-ЯЁа-яё])/g, '$1 $2') === replaceVal) {
+        dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, dropReason: 'dash_space_handled_by_layer1' });
+        continue;
+      }
+
+      // Если единственное отличие — только е/ё, а в Слое 1 уже включена Ё-фикация
       if (opts && opts.yoStrict && hit.matchedQuote.replace(/ё/g, 'е').replace(/Ё/g, 'Е') === replaceVal.replace(/ё/g, 'е').replace(/Ё/g, 'Е')) {
         dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, dropReason: 'yo_handled_by_layer1' });
         continue;
       }
 
-      // Защита от переписывания стиля под видом корректуры
       if (isLikelyStyleRewrite(hit.matchedQuote, replaceVal, kind)) {
         dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, reason, dropReason: 'style_rewrite_blocked' });
         continue;
@@ -409,7 +486,7 @@
   }
 
   /* --------------------------------------------------------------------------
-     Правила 1-го лица и мата для промптов Слоя 2
+     Вспомогательные блоки промптов (1-е лицо, мат, «Под мой голос», глубина)
      -------------------------------------------------------------------------- */
   function buildPovRulesBlock(opts) {
     if (!opts || opts.pov !== '1st') return '';
@@ -431,6 +508,18 @@
     return '\nПРАВИЛО МАТА: не цензурь и не сглаживай авторскую лексику и мат.';
   }
 
+  function buildVoiceSampleBlock(api) {
+    const vs = api && api.voiceSample ? String(api.voiceSample).trim() : '';
+    if (!vs) return '';
+    return `\nОБРАЗЕЦ ГОЛОСА АВТОРА («Под мой голос» — ориентируйся на этот ритм, интонацию и лексику, НЕ копируй сюжет отсюда):\n"""\n${vs.slice(0, 1800)}\n"""\n`;
+  }
+
+  const DEPTH_PROMPTS = {
+    light: 'ГЛУБИНА ПРАВКИ: ЛЁГКАЯ — меняй минимум слов (1–3 слова), максимально сохраняя синтаксис и лексику автора.',
+    standard: 'ГЛУБИНА ПРАВКИ: СТАНДАРТ — сбалансированная литературная правка, естественная русская речь без потери авторской интонации.',
+    deep: 'ГЛУБИНА ПРАВКИ: ГЛУБОКАЯ — можно смело перестраивать порядок слов, разбивать или сливать фразы для более сильного ритма и выразительности, строго сохраняя факты и регистр сцены.'
+  };
+
   /* --------------------------------------------------------------------------
      Базовый транспорт API (Gemini / DeepSeek / OpenRouter)
      -------------------------------------------------------------------------- */
@@ -439,7 +528,7 @@
     if (!key) throw new Error('Не указан API-ключ. Откройте «ИИ-API» в шапке.');
     if (!model) throw new Error('Укажите название модели в настройках ИИ-API.');
 
-    const temperature = typeof options.temperature === 'number' ? options.temperature : 0.1;
+    const temperature = typeof options.temperature === 'number' ? options.temperature : 0.0;
     const systemPrompt = options.systemPrompt || DEFAULT_SYSTEM_PROMPT;
     const t0 = performance.now ? performance.now() : Date.now();
     let rawText = '';
@@ -518,24 +607,29 @@
   }
 
   /* --------------------------------------------------------------------------
-     Живые варианты (шторка правки) — вылеченный промпт (temperature: 0.45)
+     Живые варианты (шторка правки) — 3 глубины, «Под мой голос», «Ещё варианты»,
+     JS-сверка фактов «до/после»
      -------------------------------------------------------------------------- */
-  async function fetchAiVariants({ iss, analysis, mode, preset, opts, api, excludeVariants }) {
+  async function fetchAiVariants({ iss, analysis, mode, preset, opts, api, excludeVariants, depth }) {
     const pObj = analysis.paragraphs[iss.paraIdx];
     const prevP = analysis.paragraphs.slice(0, iss.paraIdx).reverse().find(p => !p.isEmpty && !p.isSceneBreak && !p.isInlineFootnote);
     const nextP = analysis.paragraphs.slice(iss.paraIdx + 1).find(p => !p.isEmpty && !p.isSceneBreak && !p.isInlineFootnote);
     const whole = !!iss.isParaLevel;
+    const activeDepth = DEPTH_PROMPTS[depth] ? depth : 'standard';
     const povRules = buildPovRulesBlock(opts);
     const profRules = buildProfanityRulesBlock(opts);
+    const voiceBlock = buildVoiceSampleBlock(api);
+
     const excludeList = Array.isArray(excludeVariants) && excludeVariants.length
-      ? `\nНЕ повторяй уже отклонённые формулировки:\n${excludeVariants.slice(-6).map((x, i) => `${i + 1}. «${x}»`).join('\n')}\n`
+      ? `\nНЕ повторяй и НЕ перефразируй близко уже показанные варианты:\n${excludeVariants.slice(-6).map((x, i) => `${i + 1}. «${x}»`).join('\n')}\n`
       : '';
 
     const prompt = `Ты — опытный литературный редактор живой русской прозы. Твоя задача — починить конкретную шероховатость, НЕ ломая голос автора.
 Режим: ${mode.name}. ${mode.aiHint}
 ${preset.style_hint ? 'Пресет: ' + preset.style_hint : ''}
 ${api.style ? 'Доп. стиль: ' + api.style : ''}
-Повествование: ${opts.pov === '1st' ? '1-е лицо' : '3-е лицо'}. ${opts.yoStrict ? 'Используй букву «ё».' : ''}${povRules}${profRules}
+Повествование: ${opts.pov === '1st' ? '1-е лицо' : '3-е лицо'}. ${opts.yoStrict ? 'Используй букву «ё».' : ''}
+${DEPTH_PROMPTS[activeDepth]}${povRules}${profRules}${voiceBlock}
 
 Контекст до: ${prevP ? prevP.text : '(начало сцены)'}
 ТЕКУЩИЙ АБЗАЦ:
@@ -548,7 +642,7 @@ ${pObj ? pObj.text : iss.text}
 ЗАПРЕТЫ (КРИТИЧНО):
 - ЗАПРЕЩЕНО придумывать вычурные нейро-метафоры («плохо срежиссированный сон», «передоз снотворного», «статист», «в воздухе повисло» и т. п.).
 - ЗАПРЕЩЕНО скатываться в дешёвый уличный жаргон («отфутболил», «слился», «кинул»), если такого сленга нет в самой сцене.
-- Не меняй факты, имена, смысл реплики и градус эмоций автора.
+- Сохраняй ВСЕ факты, имена, числа, названия и градус эмоций автора.
 
 Предложи ровно 3 точных варианта в строго разных ролях:
 1. «Точечно» — минимальная правка, максимально близкая к словам автора.
@@ -561,26 +655,44 @@ ${whole
 Строго JSON:
 { "variants": [ { "text": "вариант", "note": "роль и суть (3-6 слов)", "isFullPara": ${whole} } ] }`;
 
-    const VAR_TEMP = 0.45;
+    // Для повторной генерации («Ещё варианты») чуть повышаем температуру, чтобы модель дала свежие ходы
+    const hasExcl = Array.isArray(excludeVariants) && excludeVariants.length > 0;
+    const VAR_TEMP = activeDepth === 'light' ? (hasExcl ? 0.35 : 0.25) : (hasExcl ? 0.58 : 0.42);
     const resp = await callAiJson(api, prompt, undefined, { retries: 1, temperature: VAR_TEMP, returnMeta: true });
     const res = resp.data || {};
     if (!Array.isArray(res.variants)) throw new Error('Некорректный формат ответа ИИ.');
+
+    const baselineOrig = whole && pObj ? pObj.text : iss.text;
+    const enriched = res.variants
+      .filter(v => v && v.text)
+      .map(v => {
+        const compareOrig = v.isFullPara && pObj ? pObj.text : baselineOrig;
+        const fc = checkFactPreservation(compareOrig, v.text);
+        return {
+          text: String(v.text).trim(),
+          note: v.note ? String(v.note).trim() : '',
+          isFullPara: Boolean(v.isFullPara),
+          factWarning: fc.ok ? '' : `Проверьте факты: пропало ${fc.missing.join(', ')}`
+        };
+      });
 
     lastVariantsLogs.push({
       timestamp: new Date().toISOString(),
       provider: api.provider,
       model: api.model,
+      depth: activeDepth,
       temperature: VAR_TEMP,
+      hasVoiceSample: Boolean(voiceBlock),
+      excludedCount: hasExcl ? excludeVariants.length : 0,
       durationMs: resp.durationMs,
       category: iss.category,
       issueTitle: iss.shortTitle,
       quote: iss.text,
-      reason: iss.reason,
-      variants: res.variants
+      variants: enriched
     });
     if (lastVariantsLogs.length > 5) lastVariantsLogs.shift();
 
-    return res.variants;
+    return enriched;
   }
 
   /* --------------------------------------------------------------------------
@@ -592,7 +704,7 @@ ${whole
     let cur = [], wc = 0, totalWords = 0;
 
     for (const p of bodyParas) {
-      const c = (p.text.match(/[а-яёА-ЯЁ*]+/g) || []).length;
+      const c = countWordsConsistent(p.text);
       totalWords += c;
       if (wc + c > MAX_CHUNK_WORDS && cur.length) {
         chunks.push({ paras: cur, words: wc });
@@ -608,7 +720,7 @@ ${whole
     const SPELL_TEMP = 0.0;
     const startedAt = Date.now();
     const techLog = {
-      version: '3.2',
+      version: '3.3',
       timestamp: new Date().toISOString(),
       task: 'spelling',
       provider: api.provider || 'unknown',
@@ -646,18 +758,19 @@ ${whole
 ${preset && preset.whitelist_names && preset.whitelist_names.length ? 'Разрешённые имена и термины книги (НЕ считать опечатками): ' + preset.whitelist_names.join(', ') + '.\n' : ''}
 ${prevTail ? 'КОНТЕКСТ ИЗ ПРЕДЫДУЩЕЙ ЧАСТИ (ТОЛЬКО ДЛЯ СПРАВКИ ПО ВРЕМЕНИ ГЛАГОЛОВ, НЕ ПРАВИТЬ):\n' + prevTail + '\n\n' : ''}
 ИЩИ ТОЛЬКО 4 КАТЕГОРИИ ОШИБОК:
-1. "ortho" — орфография и опечатки (н/нн, слитно/раздельно/дефис, безударные, опечатки, путаница омонимов: одеть/надеть, компания/кампания, прибывать/пребывать).
+1. "ortho" — орфография и опечатки (н/нн, слитно/раздельно/дефис, безударные, опечатки, явная путаница паронимов — помни: ОДЕТЬ кого-то [«одеть тебя» — верно!], НАДЕТЬ что-то [«надеть куртку»]).
 2. "punct" — явные ошибки пунктуации (пропущенные или лишние запятые в причастных/деепричастных оборотах, вводных, обращениях, сложных предложениях, стыках союзов, ошибки знаков в прямой речи).
-3. "grammar" — сбитые падежи, роды, числа, предлоги и согласование («рыжеволосого стюарда, стоящую», «об Джастина», «в сдаче», «несколько человек сказал»).
+3. "grammar" — сбитые падежи, роды, числа, предлоги и согласование («рыжеволосого стюарда, стоящую», «об Джастина», «по завершению», «несколько человек сказал»).
 4. "tense" — немотивированный случайный скачок глагольного времени (прошедшее ↔ настоящее ↔ будущее) в авторском повествовании. НЕ трогай переходы времени в прямой речи, внутренних мыслях, воспоминаниях и общих утверждениях.
 
 ЖЕЛЕЗНЫЕ ЗАПРЕТЫ (НАРУШЕНИЕ = БРАК):
-- НОЛЬ ПРАВОК СТИЛЯ! Не заменяй авторские слова синонимами, не «улучшай» ритм, не переписывай фразы.
+- НИКОГДА не добавляй запись, если "replace" совпадает с "quote"! Если не знаешь точного корректорского исправления без переписывания стиля — ПРОПУСТИ фрагмент (лексическую кальку разберёт другой модуль).
+- НОЛЬ ПРАВОК СТИЛЯ! Не заменяй авторские слова синонимами, не добавляй новых слов, не переписывай фразы.
+- НЕ трогай пробел после тире «—Слово», прямые кавычки и замену «е» на «ё» (это чинит авточистка Слоя 1).
 - НЕ трогай разговорный сленг, мат со «*», авторские тире «—», эмоциональный парцеллят и 18+ сцены.
-- НЕ придирайся к замене «е» на «ё» (это проверяет отдельный модуль).
 - НЕ выдумывай ошибки ради галочки! Если ошибок нет — верни "issues": [].
-- "quote" должен быть коротким ДОСЛОВНЫМ фрагментом из текста (2–12 слов, ровно столько, сколько нужно для точной привязки).
-- "replace" должен совпадать с "quote" во всём, КРОМЕ самого исправления ошибки (не меняй соседние слова и кавычки!).
+- "quote" должен быть коротким ДОСЛОВНЫМ фрагментом из текста (2–12 слов).
+- "replace" обязан отличаться от "quote" ТОЛЬКО исправлением конкретной ошибки.
 - Максимум 25 самых явных ошибок на часть.
 
 Строго JSON:
@@ -730,7 +843,7 @@ ${chunkText}`;
   }
 
   /* --------------------------------------------------------------------------
-     Глубокий ИИ-аудит главы чанками — temperature: 0.1 + анти-галлюцинации
+     Глубокий ИИ-аудит главы чанками — temperature: 0.0 + структурный аудит сцен
      -------------------------------------------------------------------------- */
   async function runDeepAuditChunks({ bodyParas, mode, preset, opts, api, signal, onProgress }) {
     const MAX_CHUNK_WORDS = 4500;
@@ -738,7 +851,7 @@ ${chunkText}`;
     let cur = [], wc = 0, totalWords = 0;
 
     for (const p of bodyParas) {
-      const c = (p.text.match(/[а-яёА-ЯЁ*]+/g) || []).length;
+      const c = countWordsConsistent(p.text);
       totalWords += c;
       if (wc + c > MAX_CHUNK_WORDS && cur.length) {
         chunks.push({ paras: cur, words: wc });
@@ -753,16 +866,18 @@ ${chunkText}`;
 
     const povRules = buildPovRulesBlock(opts);
     const profRules = buildProfanityRulesBlock(opts);
-    const AUDIT_TEMP = 0.1;
+    const voiceBlock = buildVoiceSampleBlock(api);
+    const AUDIT_TEMP = 0.0;
     const startedAt = Date.now();
 
     const techLog = {
-      version: '3.2',
+      version: '3.3',
       timestamp: new Date().toISOString(),
       task: 'deep_audit',
       provider: api.provider || 'unknown',
       model: api.model || 'unknown',
       temperature: AUDIT_TEMP,
+      hasVoiceSample: Boolean(voiceBlock),
       mode: mode ? mode.id : 'prose',
       pov: (opts && opts.pov) || '3rd',
       totalWords,
@@ -774,6 +889,7 @@ ${chunkText}`;
 
     const found = [];
     const summaries = [];
+    const sceneNotes = [];
 
     for (let i = 0; i < chunks.length; i++) {
       const chunkObj = chunks[i];
@@ -781,7 +897,7 @@ ${chunkText}`;
         onProgress(
           Math.round(((i + 0.25) / chunks.length) * 100),
           chunks.length === 1
-            ? `ИИ-аудит (${api.model}): читаю всю главу целиком...`
+            ? `ИИ-аудит (${api.model}): читаю всю главу и структуру сцен...`
             : `ИИ-аудит (${api.model}): часть ${i + 1} из ${chunks.length}...`
         );
       }
@@ -795,27 +911,35 @@ ${chunkText}`;
 Режим: ${mode.name}. ${mode.aiHint}
 Повествование: ${opts && opts.pov === '1st' ? '1-е лицо («я»)' : '3-е лицо («он / она»)'}.
 ${preset.style_hint ? 'Пресет / лор: ' + preset.style_hint : ''}
-${api.style ? 'Доп. стиль: ' + api.style : ''}${povRules}${profRules}
+${api.style ? 'Доп. стиль: ' + api.style : ''}${povRules}${profRules}${voiceBlock}
 
 ${prevTail ? 'КОНТЕКСТ ИЗ ПРЕДЫДУЩЕЙ ЧАСТИ (ТОЛЬКО ДЛЯ СПРАВКИ, НЕ ПРАВИТЬ):\n' + prevTail + '\n\n' : ''}Прочитай ${chunks.length === 1 ? 'всю главу целиком' : `часть ${i + 1} из ${chunks.length}`} с учётом общего сюжета и мотивов героев.
 
 ЖЁСТКИЕ ПРАВИЛА (НАРУШЕНИЕ = БРАК):
-1. НЕ ВЫДУМЫВАЙ СЮЖЕТНЫЕ ФАКТЫ! Опирайся только на то, что прямо написано в тексте (не придумывай профессии, места работы, отношения или предысторию героев).
-2. НЕ ВЫДУМЫВАЙ ОШИБКИ РАДИ ГАЛОЧКИ! Если глава звучит живо и чисто — верни пустой массив "issues": [] и честно напиши это в "verdict".
+1. НЕ ВЫДУМЫВАЙ СЮЖЕТНЫЕ ФАКТЫ! Опирайся только на то, что прямо написано в тексте.
+2. НЕ ВЫДУМЫВАЙ ОШИБКИ РАДИ ГАЛОЧКИ! Если глава звучит живо и чисто — верни пустой массив "issues": [] и "scene_audit": [].
 3. НЕ ЦЕНЗУРЬ и не сглаживай 18+/чувственные/жёсткие сцены и характерный сленг героев.
-4. ТАВТОЛОГИЯ И ПОВТОРЫ: если указываешь повтор или тавтологию (kind: "tautology"), ОБЯЗАТЕЛЬНО заполни поле "target_word" — конкретное повторяющееся слово (или фразу), которое РЕАЛЬНО встречается в этом абзаце минимум 2 раза. Если слово встречается 1 раз — это НЕ повтор, не пиши его!
+4. ТАВТОЛОГИЯ И ПОВТОРЫ: для kind: "tautology" ОБЯЗАТЕЛЬНО укажи "target_word" — конкретное слово/фразу, реально повторяющуюся минимум 2 раза рядом.
 5. Поле "quote" обязано быть ТОЧНОЙ ДОСЛОВНОЙ цитатой из текста (10–180 символов), без пересказа и без сокращений через «...».
-6. Не выставляй числовых баллов и процентов — оценивай только конкретные проблемы (максимум 12 самых важных на часть):
+6. Оценивай 2 уровня (без числовых процентов):
+   Уровень А — "issues" (до 12 самых важных точечных замечаний на часть):
    - "calque": скрытая английская калька, неестественный порядок слов (SVO), неверно переведённые реалии/идиомы;
-   - "ai_gloss": «нейросетевой душок», глянцевая гладкость, разжёвывание морали, однотипные концовки;
+   - "ai_gloss": «нейросетевой душок», глянцевая гладкость, шаблонные образы;
    - "logic": реальный сбой логики сцены или фактов внутри текста;
    - "dialogue": явная фальшь в реплике (эффект дубляжа, неестественный тон);
    - "tautology": заметный повтор одного и того же слова/образа (только с "target_word"!);
    - "pov": нарушение точки зрения (телепатия / эффект зеркала в 1-м лице).
+   Уровень Б — "scene_audit" (0–3 коротких пункта по структуре сцен, ТОЛЬКО если проблема реально есть):
+   - разжёвывание морали / объяснение того, что читатель уже понял по действию;
+   - однотипные «тихие концовки-коды» сцен;
+   - провисание темпа или расплывчатые отсылки вместо конкретной детали.
 
 Строго JSON:
 {
-  "verdict": "1-2 коротких конкретных предложения без воды: как звучит текст и что главное стоит поправить (если ничего — так и напиши)",
+  "verdict": "1-2 коротких конкретных предложения без воды: как звучит текст и что главное стоит поправить",
+  "scene_audit": [
+    { "aspect": "Темп / Концовки / Подтекст / Детали", "note": "короткое конкретное наблюдение по сцене (1 предложение)" }
+  ],
   "issues": [
     {
       "quote": "точная дословная цитата из текста",
@@ -840,6 +964,17 @@ ${chunkText}`;
       });
       const res = resp.data || {};
       if (res.verdict) summaries.push(String(res.verdict).trim());
+      if (Array.isArray(res.scene_audit)) {
+        for (const sn of res.scene_audit) {
+          if (sn && sn.note) {
+            sceneNotes.push({
+              chunk: chunks.length > 1 ? i + 1 : 0,
+              aspect: String(sn.aspect || 'Сцена').trim(),
+              note: String(sn.note).trim()
+            });
+          }
+        }
+      }
 
       const rawList = Array.isArray(res.issues) ? res.issues : [];
       const { kept, dropped } = verifyAndFilterAuditIssues(rawList, chunkObj.paras);
@@ -859,13 +994,15 @@ ${chunkText}`;
         keptCount: kept.length,
         droppedCount: dropped.length,
         verdict: res.verdict || '',
+        sceneAudit: Array.isArray(res.scene_audit) ? res.scene_audit : [],
         kept: kept.map(x => ({
           paraIndex: x.paraIndex,
           kind: x.kind,
           severity: x.severity,
           title: x.title,
           quote: x.quote,
-          replace: x.replace || ''
+          replace: x.replace || '',
+          factWarning: x.factWarning || ''
         })),
         dropped
       });
@@ -887,6 +1024,7 @@ ${chunkText}`;
     return {
       found,
       summary: summaryText || (found.length === 0 ? 'Смысловых замечаний не найдено.' : ''),
+      sceneAudit: sceneNotes,
       verdictMeta,
       droppedCount: techLog.stats.droppedTotal,
       chunksCount: chunks.length,
@@ -900,7 +1038,7 @@ ${chunkText}`;
 
   function formatFullTechLogText({ analysis, mode, preset, opts, api }) {
     const payload = {
-      kamertonVersion: '3.2',
+      kamertonVersion: '3.3',
       exportedAt: new Date().toISOString(),
       config: {
         mode: mode ? mode.id : 'prose',
@@ -908,6 +1046,8 @@ ${chunkText}`;
         pov: opts ? opts.pov : '3rd',
         profanityMode: opts ? opts.profanityMode : 'star',
         yoStrict: opts ? Boolean(opts.yoStrict) : true,
+        editDepth: opts ? (opts.editDepth || 'standard') : 'standard',
+        hasVoiceSample: Boolean(api && api.voiceSample && api.voiceSample.trim()),
         provider: api ? api.provider : 'none',
         model: api ? api.model : 'none'
       },
@@ -957,7 +1097,7 @@ ${chunkText}`;
     for (const secret of keysToMask) {
       if (secret && secret.length >= 6) json = json.split(secret).join('[REDACTED_KEY]');
     }
-    return `### Техлог Камертон v3.2 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return `### Техлог Камертон v3.3 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   function formatTechLogText(secretKeyToMask) {
@@ -978,6 +1118,7 @@ ${chunkText}`;
     runDeepAuditChunks,
     verifyAndFilterAuditIssues,
     verifyAndFilterSpellingIssues,
+    checkFactPreservation,
     findQuoteInChunk,
     normalizeWithMap,
     computeAuditVerdict,

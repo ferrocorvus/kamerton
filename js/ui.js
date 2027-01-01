@@ -27,12 +27,13 @@
     presets: [],
     activePresetId: 'none',
     showPersonalPresets: true,
-    opts: { pov: '3rd', profanityMode: 'star', profanityStar: true, yoStrict: true },
+    opts: { pov: '3rd', profanityMode: 'star', profanityStar: true, yoStrict: true, editDepth: 'standard' },
     api: {
       provider: 'gemini',
       model: 'gemini-3.5-flash-lite',
       key: '',
       style: '',
+      voiceSample: '',
       keys: { gemini: '', deepseek: '', openrouter: '' },
       models: { gemini: 'gemini-3.5-flash-lite', deepseek: 'deepseek-chat', openrouter: 'deepseek/deepseek-chat' }
     },
@@ -53,20 +54,24 @@
     spellingIssues: [],
     spellingVerdict: null,
     aiAbort: null,
-    variantCache: new Map()
+    variantCache: new Map(),
+    rejectedVariants: new Map(),
+    sheetExpanded: false
   };
 
   const getMode = () => MODES[state.modeId] || MODES.prose;
   const getPreset = () => state.presets.find(p => p.id === state.activePresetId) || state.presets[0];
 
-  async function fetchAiVariants(iss) {
+  async function fetchAiVariants(iss, excludeVariants = []) {
     return K.AI.fetchAiVariants({
       iss,
       analysis: state.analysis,
       mode: getMode(),
       preset: getPreset(),
       opts: state.opts,
-      api: state.api
+      api: state.api,
+      excludeVariants,
+      depth: state.opts.editDepth || 'standard'
     });
   }
 
@@ -86,7 +91,7 @@
     if (el.btnSpelling) el.btnSpelling.disabled = true;
 
     try {
-      const { found, summary, verdictMeta, droppedCount } = await K.AI.runDeepAuditChunks({
+      const { found, summary, sceneAudit, verdictMeta, droppedCount } = await K.AI.runDeepAuditChunks({
         bodyParas,
         mode: getMode(),
         preset: getPreset(),
@@ -108,7 +113,8 @@
         keptCount: found.length,
         droppedCount: droppedCount || 0,
         model: state.api.model,
-        summary
+        summary,
+        sceneAudit: Array.isArray(sceneAudit) ? sceneAudit : []
       };
       state.activeCategories.add('ai_deep');
       runAnalysis(true);
@@ -222,14 +228,14 @@
     issueList: $('issueList'), issueListCount: $('issueListCount'), chkGroupIssues: $('chkGroupIssues'),
     sheetBackdrop: $('sheetBackdrop'), bottomSheet: $('bottomSheet'),
     sheetIssuePos: $('sheetIssuePos'), sheetIssueBody: $('sheetIssueBody'),
-    btnSheetPrev: $('btnSheetPrev'), btnSheetNext: $('btnSheetNext'), btnSheetClose: $('btnSheetClose'),
+    btnSheetExpand: $('btnSheetExpand'), btnSheetPrev: $('btnSheetPrev'), btnSheetNext: $('btnSheetNext'), btnSheetClose: $('btnSheetClose'),
     presetsModal: $('presetsModal'), presetGrid: $('presetGrid'), chkShowPersonal: $('chkShowPersonal'),
     presetJsonArea: $('presetJsonArea'), presetJsonErr: $('presetJsonErr'),
     btnClosePresets: $('btnClosePresets'), btnCancelPresets: $('btnCancelPresets'),
     btnSavePreset: $('btnSavePreset'), btnNewPreset: $('btnNewPreset'),
     btnExportPreset: $('btnExportPreset'), importPresetInput: $('importPresetInput'), btnResetPresets: $('btnResetPresets'),
     apiModal: $('apiModal'), apiProviderSelect: $('apiProviderSelect'), apiModelInput: $('apiModelInput'),
-    modelSuggestions: $('modelSuggestions'), apiKeyInput: $('apiKeyInput'), apiStyleInput: $('apiStyleInput'),
+    modelSuggestions: $('modelSuggestions'), apiKeyInput: $('apiKeyInput'), apiStyleInput: $('apiStyleInput'), apiVoiceSampleInput: $('apiVoiceSampleInput'),
     apiSavedBadges: $('apiSavedBadges'), apiTestStatus: $('apiTestStatus'), btnCloseApi: $('btnCloseApi'), btnCancelApi: $('btnCancelApi'),
     btnSaveApi: $('btnSaveApi'), btnTestApi: $('btnTestApi'), btnClearApi: $('btnClearApi'),
     helpModal: $('helpModal'), helpModesList: $('helpModesList'),
@@ -354,6 +360,14 @@
             ${escapeHtml(state.deepAiVerdict.summary)}
             <span style="color:var(--text-muted);">(${state.deepAiVerdict.keptCount} зам.${state.deepAiVerdict.droppedCount ? ` · анти-галлюцинация отсеяла: ${state.deepAiVerdict.droppedCount}` : ''})</span>
             <button type="button" class="link-btn js-copy-techlog" style="margin-left:8px;">Скопировать техлог ИИ</button>
+            ${state.deepAiVerdict.sceneAudit && state.deepAiVerdict.sceneAudit.length ? `
+              <details class="scene-audit-box">
+                <summary>Структурный аудит сцен (${state.deepAiVerdict.sceneAudit.length})</summary>
+                <ul class="scene-audit-list">
+                  ${state.deepAiVerdict.sceneAudit.map(sn => `<li><b>${escapeHtml(sn.aspect)}${sn.chunk ? ` (ч.${sn.chunk})` : ''}:</b> ${escapeHtml(sn.note)}</li>`).join('')}
+                </ul>
+              </details>
+            ` : ''}
           </div>
         ` : ''}
       </div>
@@ -499,11 +513,17 @@
       return `<button class="pill ${act}${extraCls}" data-cat="${k}">${m.label} <span class="cnt">${cnt}</span></button>`;
     }).join('');
 
+    const layerIssues = issues.filter(i => {
+      if (state.xrayLayer === 'layer1') return i.category !== 'spelling' && i.category !== 'ai_deep';
+      if (state.xrayLayer === 'spelling') return i.category === 'spelling';
+      if (state.xrayLayer === 'ai_deep') return i.category === 'ai_deep';
+      return true;
+    });
     const sevs = [
-      { k: 'all', l: 'Все', c: issues.length },
-      { k: 'error', l: 'Ошибки', c: issues.filter(i => i.severity === 'error').length, d: 'err' },
-      { k: 'warn', l: 'Внимание', c: issues.filter(i => i.severity === 'warn').length, d: 'warn' },
-      { k: 'info', l: 'Инфо', c: issues.filter(i => i.severity === 'info').length, d: 'info' }
+      { k: 'all', l: 'Все', c: layerIssues.length },
+      { k: 'error', l: 'Ошибки', c: layerIssues.filter(i => i.severity === 'error').length, d: 'err' },
+      { k: 'warn', l: 'Внимание', c: layerIssues.filter(i => i.severity === 'warn').length, d: 'warn' },
+      { k: 'info', l: 'Инфо', c: layerIssues.filter(i => i.severity === 'info').length, d: 'info' }
     ];
     el.severityPills.innerHTML = sevs.map(s => `
       <button class="pill ${state.activeSeverity === s.k ? 'active' : ''}" data-sev="${s.k}">
@@ -662,18 +682,36 @@
         </div>
       ` : ''}
 
-      ${!isSpell ? `<div style="display:flex;flex-direction:column;gap:6px;">
-        <button class="btn btn-ai-outline btn-sm" data-ask-ai="1">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
-          ${cached ? 'Обновить живые варианты (ИИ)' : 'Подобрать живые варианты (ИИ)'}
-        </button>` : '<div class="hidden">'}
+      ${iss.factWarning ? `<div class="fact-warn-badge">⚠ ${escapeHtml(iss.factWarning)}</div>` : ''}
+
+      ${!isSpell ? `<div style="display:flex;flex-direction:column;gap:7px;">
+        <div class="depth-row">
+          <span class="depth-lbl">Глубина правки${state.api.voiceSample && state.api.voiceSample.trim() ? ' · Под мой голос ✓' : ''}:</span>
+          <div class="depth-seg">
+            <button type="button" class="depth-btn${(state.opts.editDepth || 'standard') === 'light' ? ' active' : ''}" data-depth="light">Лёгкая</button>
+            <button type="button" class="depth-btn${(state.opts.editDepth || 'standard') === 'standard' ? ' active' : ''}" data-depth="standard">Стандарт</button>
+            <button type="button" class="depth-btn${(state.opts.editDepth || 'standard') === 'deep' ? ' active' : ''}" data-depth="deep">Глубокая</button>
+          </div>
+        </div>
+        <div class="ai-var-actions">
+          <button class="btn btn-ai-outline btn-sm" data-ask-ai="1" style="flex:1;">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+            ${cached ? 'Ещё варианты (без повторов)' : 'Подобрать живые варианты (ИИ)'}
+          </button>
+        </div>` : '<div class="hidden">'}
         ${cached ? `
           <div class="ai-var-list">
             ${cached.map((v, idx) => `
-              <button class="ai-var-btn" data-ai-idx="${idx}">
-                <span>${escapeHtml(v.text)}</span>
-                ${v.note ? `<span class="ai-var-note">${v.isFullPara ? '[весь абзац] · ' : ''}${escapeHtml(v.note)}</span>` : ''}
-              </button>
+              <div class="ai-var-item">
+                <button class="ai-var-btn" data-ai-idx="${idx}" title="Нажмите, чтобы применить вариант в текст">
+                  <span>${escapeHtml(v.text)}</span>
+                  ${v.note ? `<span class="ai-var-note">${v.isFullPara ? '[весь абзац] · ' : ''}${escapeHtml(v.note)}</span>` : ''}
+                  ${v.factWarning ? `<span class="fact-warn-badge">⚠ ${escapeHtml(v.factWarning)}</span>` : ''}
+                </button>
+                <button type="button" class="ai-var-copy" data-copy-var="${idx}" title="Скопировать вариант в буфер">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+              </div>
             `).join('')}
           </div>
         ` : ''}
@@ -697,9 +735,12 @@
 
       <div class="js-para-box hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--border);">
         <textarea class="field-textarea js-para-ta">${escapeHtml(pObj ? pObj.text : '')}</textarea>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-primary btn-sm js-save-para">Сохранить абзац</button>
-          <button class="btn btn-sm js-cancel-para">Отмена</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-primary btn-sm js-save-para">Сохранить абзац</button>
+            <button class="btn btn-sm js-cancel-para">Отмена</button>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm js-expand-ta">Развернуть поле ⤢</button>
         </div>
       </div>
     `;
@@ -715,17 +756,32 @@
       if (c[e] === ' ') e++; else if (s > 0 && c[s - 1] === ' ') s--;
       applyReplacement(s, e, '');
     });
+    box.querySelectorAll('[data-depth]').forEach(b => b.addEventListener('click', () => {
+      state.opts.editDepth = b.dataset.depth;
+      saveOpts();
+      renderActiveIssue();
+      const lbls = { light: 'Лёгкая', standard: 'Стандарт', deep: 'Глубокая' };
+      showToast(`Глубина правки: ${lbls[state.opts.editDepth] || 'Стандарт'}`);
+    }));
     const ask = box.querySelector('[data-ask-ai]');
     if (ask) ask.addEventListener('click', async () => {
       if (!state.api.key) { closeBottomSheet(); openApiModal(); showToast('Подключите ключ API для живых вариантов'); return; }
-      ask.disabled = true; ask.textContent = 'Подбираю варианты...';
+      const prevVars = state.variantCache.get(iss.id) || [];
+      const history = state.rejectedVariants.get(iss.id) || [];
+      const mergedExclude = [...history];
+      for (const pv of prevVars) {
+        if (pv && pv.text && !mergedExclude.includes(pv.text)) mergedExclude.push(pv.text);
+      }
+      if (mergedExclude.length) state.rejectedVariants.set(iss.id, mergedExclude.slice(-8));
+
+      ask.disabled = true; ask.textContent = prevVars.length ? 'Подбираю новые варианты...' : 'Подбираю варианты...';
       try {
-        const vars = await fetchAiVariants(iss);
+        const vars = await fetchAiVariants(iss, mergedExclude);
         state.variantCache.set(iss.id, vars);
         renderActiveIssue();
       } catch (err) {
         showToast('Ошибка API: ' + err.message);
-        ask.disabled = false; ask.textContent = 'Подобрать живые варианты (ИИ)';
+        ask.disabled = false; ask.textContent = prevVars.length ? 'Ещё варианты (без повторов)' : 'Подобрать живые варианты (ИИ)';
       }
     });
     box.querySelectorAll('[data-ai-idx]').forEach(b => b.addEventListener('click', () => {
@@ -734,6 +790,22 @@
       if (v.isFullPara && pObj) applyReplacement(pObj.start, pObj.end, v.text.replace(/\n+/g, ' '), 'ai');
       else applyReplacement(iss.start, iss.end, v.text, 'ai');
     }));
+    box.querySelectorAll('[data-copy-var]').forEach(b => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const v = (state.variantCache.get(iss.id) || [])[Number(b.dataset.copyVar)];
+      if (!v || !v.text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(v.text).then(() => showToast('Вариант скопирован')).catch(() => fallbackCopy(v.text));
+      } else fallbackCopy(v.text);
+    }));
+    const expTa = box.querySelector('.js-expand-ta');
+    const taEl = box.querySelector('.js-para-ta');
+    if (expTa && taEl) {
+      expTa.addEventListener('click', () => {
+        const isExp = taEl.classList.toggle('expanded-ta');
+        expTa.textContent = isExp ? 'Свернуть поле ⤡' : 'Развернуть поле ⤢';
+      });
+    }
     const app = box.querySelector('.js-apply');
     if (app) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, box.querySelector('.js-repl-in').value));
     const tp = box.querySelector('.js-toggle-para'), pb = box.querySelector('.js-para-box');
@@ -858,7 +930,7 @@
     el.sourceText.value = updated;
     state.text = updated;
     state.selectedIssueId = null;
-    state.variantCache.clear();
+    state.variantCache.clear(); state.rejectedVariants.clear();
     closeBottomSheet();
     saveDraft(); updateLiveCounter(); runAnalysis(false);
     window.scrollTo({ top: sy });
@@ -887,7 +959,7 @@
     el.sourceText.value = txt;
     state.text = txt;
     state.selectedIssueId = null;
-    state.variantCache.clear();
+    state.variantCache.clear(); state.rejectedVariants.clear();
     closeBottomSheet();
     saveDraft(); updateLiveCounter(); runAnalysis(false);
     window.scrollTo({ top: sy });
@@ -901,7 +973,7 @@
     el.sourceText.value = prev;
     state.text = prev;
     state.selectedIssueId = null;
-    state.variantCache.clear();
+    state.variantCache.clear(); state.rejectedVariants.clear();
     closeBottomSheet();
     saveDraft(); updateLiveCounter(); runAnalysis(false);
     window.scrollTo({ top: sy });
@@ -1051,6 +1123,7 @@
     el.apiModelInput.value = (state.api.models && state.api.models[state.api.provider]) || state.api.model;
     el.apiKeyInput.value = (state.api.keys && state.api.keys[state.api.provider]) || state.api.key || '';
     el.apiStyleInput.value = state.api.style || '';
+    if (el.apiVoiceSampleInput) el.apiVoiceSampleInput.value = state.api.voiceSample || '';
     el.apiTestStatus.textContent = '';
     renderApiSavedBadges();
     el.apiModal.classList.add('open');
@@ -1180,7 +1253,7 @@
         throw new Error('Поддерживаются файлы .txt, .md, .fb2 и .docx');
       }
       el.sourceText.value = extracted;
-      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
+      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
       updateLiveCounter(); runAnalysis(true);
       showToast(`Открыт файл: ${file.name}`);
     } catch (err) {
@@ -1437,6 +1510,13 @@
 
   el.sheetBackdrop.addEventListener('click', () => closeBottomSheet(true));
   el.btnSheetClose.addEventListener('click', () => closeBottomSheet(true));
+  if (el.btnSheetExpand) {
+    el.btnSheetExpand.addEventListener('click', () => {
+      state.sheetExpanded = !state.sheetExpanded;
+      el.bottomSheet.classList.toggle('expanded', state.sheetExpanded);
+      el.btnSheetExpand.textContent = state.sheetExpanded ? '⤡' : '⤢';
+    });
+  }
   el.btnSheetPrev.addEventListener('click', () => stepIssue(-1));
   el.btnSheetNext.addEventListener('click', () => stepIssue(1));
 
@@ -1543,6 +1623,7 @@
       model: mod,
       key,
       style: el.apiStyleInput.value.trim(),
+      voiceSample: el.apiVoiceSampleInput ? el.apiVoiceSampleInput.value.trim() : (state.api.voiceSample || ''),
       keys,
       models
     };
@@ -1617,6 +1698,7 @@
         model: mergedModels[prov],
         key: mergedKeys[prov] || '',
         style: parsedApi.style || '',
+        voiceSample: parsedApi.voiceSample || '',
         keys: mergedKeys,
         models: mergedModels
       };
