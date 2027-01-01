@@ -1520,17 +1520,41 @@ mark.hl-focus-token {
   --ok-text: #a7f8c7;
 }
 
-.editor-textarea,
+.editor-textarea {
+  font-size: var(--reader-font-size);
+  text-align: left;
+}
 .paper {
   font-size: var(--reader-font-size);
   text-align: var(--reader-text-align);
 }
 
+.editor-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.reader-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
 .reader-popover {
-  width: 250px;
-  right: 44px;
+  width: 256px;
+  top: calc(100% + 6px);
+  right: 0;
+  left: auto;
   padding: 10px;
   gap: 7px;
+  z-index: 65;
+}
+@media (max-width: 600px) {
+  .reader-popover {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 28px);
+  }
 }
 .reader-row {
   display: flex;
@@ -2105,4 +2129,224 @@ mark.hl-spelling {
   border: 1px solid var(--border);
   color: var(--text-primary);
   word-break: break-word;
+}
+
+/* === ШАГ 4.2: ВИЗУАЛЬНАЯ «БИБЛИЯ КНИГИ» И КНОПКА «ПРИМЕНИТЬ И →» === */
+.book-modal { max-width: 760px; }
+.book-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btn-danger-ghost {
+  color: var(--err-text);
+  border-color: rgba(239, 68, 68, 0.35);
+  background: transparent;
+}
+.btn-danger-ghost:hover {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+}
+.book-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.book-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-2);
+}
+.book-section-bible {
+  border-color: rgba(167, 139, 250, 0.35);
+  background: linear-gradient(180deg, var(--ai-soft), var(--bg-surface-2) 70%);
+}
+.book-section-head {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.book-section-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.book-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.book-grid-overuse {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: 8px;
+  align-items: end;
+}
+@media (max-width: 640px) {
+  .book-grid-2,
+  .book-grid-overuse { grid-template-columns: 1fr; }
+}
+.book-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.field-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.book-ta-sm {
+  min-height: 58px;
+  font-size: 13px;
+}
+.book-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rule-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.rule-row select:nth-of-type(1) { grid-column: 1 / 2; }
+.rule-row select:nth-of-type(2) { grid-column: 2 / 3; }
+.rule-row input:nth-of-type(3) { grid-column: 1 / 4; }
+.rule-del-btn {
+  min-width: 32px;
+  padding: 0 8px;
+  color: var(--err-text);
+}
+@media (max-width: 560px) {
+  .rule-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rule-row input:nth-of-type(2),
+  .rule-row select:nth-of-type(1),
+  .rule-row select:nth-of-type(2),
+  .rule-row input:nth-of-type(3) {
+    grid-column: 1 / 3;
+  }
+}
+.book-overuse-box {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.bible-file-badge {
+  font-size: 11.5px;
+  color: var(--ai-text);
+  margin-top: 2px;
+}
+.bible-hint {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.bible-sections-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.bible-sec-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bible-stats {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.bible-sec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+@media (max-width: 640px) {
+  .bible-sec-grid { grid-template-columns: 1fr; }
+}
+.bible-sec-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.bible-sec-chip.checked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.bible-sec-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.bible-sec-size {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.book-bible-ta {
+  min-height: 120px;
+  max-height: 260px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.book-advanced {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px 11px;
+  background: var(--bg-surface-2);
+}
+.book-advanced summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.book-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+}
+.preset-card-badge {
+  display: inline-block;
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ai-text);
+  background: var(--ai-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  width: fit-content;
 }
