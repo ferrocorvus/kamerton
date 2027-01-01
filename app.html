@@ -156,7 +156,11 @@
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           Проверить
         </button>
-        <button id="btnAiAudit" class="btn btn-ai" title="Глубокая проверка всей главы чанками через подключённый API">
+        <button id="btnSpelling" class="btn btn-spell" title="Строгий ИИ-корректор: орфография, запятые, падежи и времена без правки стиля">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M6 16l4-12 4 12"/><path d="M7.5 12h5"/><polyline points="15 11 17 13 21 9"/></svg>
+          Правописание
+        </button>
+        <button id="btnAiAudit" class="btn btn-ai" title="Глубокая смысловая проверка всей главы через подключённый API">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
           ИИ-аудит
         </button>
@@ -188,8 +192,19 @@
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           <span id="sessionReportBtnLabel">Отчёт по главе</span>
         </button>
+        <button id="btnCopyTechLog" class="btn btn-sm btn-ghost" type="button" title="Скопировать единый техлог (Слой 1 + Слой 2, без API-ключа) для стресс-тестов">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          Техлог
+        </button>
       </div>
       <div id="metricsStrip" class="metrics-strip"></div>
+      <div id="xrayLayerTabs" class="xray-layer-tabs" role="tablist" aria-label="Вкладки проверки">
+        <button type="button" class="layer-tab active" data-layer="all">Все слои</button>
+        <button type="button" class="layer-tab" data-layer="layer1">Стиль и ритм <span id="layerCnt1" class="cnt">0</span></button>
+        <button type="button" class="layer-tab layer-tab-spell" data-layer="spelling">Правописание <span id="layerCntSpell" class="cnt">—</span></button>
+        <button type="button" class="layer-tab layer-tab-ai" data-layer="ai_deep">ИИ-редактор <span id="layerCntAi" class="cnt">—</span></button>
+      </div>
+      <div id="layerEmptyCta" class="layer-empty-cta hidden"></div>
       <div class="filter-row">
         <div id="categoryPills" class="pill-group"></div>
         <div id="severityPills" class="pill-group"></div>
@@ -460,6 +475,7 @@
             <div class="help-leg-row"><mark class="hl hl-error">Красное</mark><span>Грубые штампы ИИ, прямая калька, ошибки типографики/Ё/мата и запреты глоссария.</span></div>
             <div class="help-leg-row"><mark class="hl hl-warn">Жёлтое</mark><span>Канцелярит, фильтры, ближние повторы, лишние притяжательные и сбои ритма.</span></div>
             <div class="help-leg-row"><mark class="hl hl-info">Синий пунктир</mark><span>Мягкие советы: слова-магниты, омонимы «ё» («все/всё»), частое тире и «правило трёх».</span></div>
+            <div class="help-leg-row"><mark class="hl hl-spelling">Бирюзовое</mark><span>Ошибки грамотности (орфография, запятые, падежи, сбой времени) от строгого ИИ-корректора (кнопка «Правописание»).</span></div>
             <div class="help-leg-row"><mark class="hl hl-ai_deep">Фиолетовый пунктир</mark><span>Глубокие смысловые замечания от подключённой нейросети (кнопка «ИИ-аудит»).</span></div>
           </div>
         </div>
