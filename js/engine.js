@@ -609,7 +609,7 @@
   /* ==========================================================================
      5. LAYER 1 ANALYSIS ENGINE (COMMERCIAL MODES + 5 NEW PROSE CHECKS)
      ========================================================================== */
-  function analyzeText(fullText, modeCfg, preset, opts, ignoredKeys, deepAiIssues) {
+  function analyzeText(fullText, modeCfg, preset, opts, ignoredKeys, deepAiIssues, spellingIssues) {
     const issues = [];
     let seq = 1;
 
@@ -1418,6 +1418,51 @@
       }
     }
 
+    // Merge Layer 2 Spelling Issues (строгий ИИ-корректор без правки стиля)
+    if (Array.isArray(spellingIssues)) {
+      const SPELL_KIND_LABELS = {
+        ortho: 'Орфография',
+        punct: 'Пунктуация',
+        grammar: 'Грамматика',
+        tense: 'Сбой времени'
+      };
+      for (const s of spellingIssues) {
+        if (!s || !s.quote) continue;
+        let p = null;
+        let idx = -1;
+        if (typeof s.paraIndex === 'number' && paragraphs[s.paraIndex]) {
+          const cand = paragraphs[s.paraIndex];
+          const relPos = cand.text.indexOf(s.quote);
+          if (relPos !== -1) {
+            p = cand;
+            idx = cand.start + relPos;
+          }
+        }
+        if (idx === -1) {
+          idx = fullText.indexOf(s.quote);
+          if (idx === -1) continue;
+          p = paragraphs.find(x => idx >= x.start && idx <= x.end);
+          if (!p) continue;
+        }
+        const kindLabel = SPELL_KIND_LABELS[s.kind] || 'Правописание';
+        addIssue({
+          category: 'spelling',
+          subKind: s.kind || 'ortho',
+          kindLabel,
+          severity: s.severity || 'error',
+          shortTitle: s.title || `${kindLabel}: «${s.quote.slice(0, 32)}»`,
+          start: idx,
+          end: idx + s.quote.length,
+          paraIdx: p.index,
+          text: s.quote,
+          reason: s.reason || 'Ошибка правописания или грамматики.',
+          suggest: s.rule ? `Правило: ${s.rule}` : (s.suggest || 'Примените корректорскую правку.'),
+          replace: s.replace,
+          chips: s.replace ? [s.replace] : []
+        });
+      }
+    }
+
     // Sentence metrics & Transparent Synchronized Lab Report (Приоритет 2, Шаг 2.3)
     const lens = allSentenceMeta.map(x => x.wordCount);
     const avgLen = lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0;
@@ -1594,6 +1639,7 @@
         aiRisk, aiRate, styleRate, noiseRate, calqueRate, rhythmWarns,
         totalAuthorDashes, authorDashRate, ruleOfThreeCount: ruleOfThreeHits.length,
         diagnosticRows, autoFixCount, techGlossaryErrors,
+        layer1IssuesCount: issues.filter(i => i.category !== 'ai_deep' && i.category !== 'spelling').length,
         autoProperNames: autoProper.names
       }
     };

@@ -47,8 +47,11 @@
     selectedIssueId: null,
     ignoredKeys: new Set(),
     groupIssues: false,
+    xrayLayer: 'all',
     deepAiIssues: [],
     deepAiVerdict: null,
+    spellingIssues: [],
+    spellingVerdict: null,
     aiAbort: null,
     variantCache: new Map()
   };
@@ -80,6 +83,7 @@
     state.aiAbort = new AbortController();
     el.aiProgress.classList.remove('hidden');
     el.btnAiAudit.disabled = true;
+    if (el.btnSpelling) el.btnSpelling.disabled = true;
 
     try {
       const { found, summary, verdictMeta, droppedCount } = await K.AI.runDeepAuditChunks({
@@ -116,6 +120,61 @@
     } finally {
       el.aiProgress.classList.add('hidden');
       el.btnAiAudit.disabled = false;
+      if (el.btnSpelling) el.btnSpelling.disabled = false;
+      state.aiAbort = null;
+    }
+  }
+
+  async function runSpellingCheck() {
+    if (!state.api.key) { openApiModal(); showToast('Сначала подключите API-ключ'); return; }
+    if (!el.sourceText.value.trim()) { showToast('Вставьте текст для проверки'); return; }
+    if (!state.analysis) runAnalysis(true);
+
+    const bodyParas = state.analysis.paragraphs.filter(
+      p => !p.isEmpty && !p.isSceneBreak && !p.isFooterSep && !p.isFooter && !p.isInlineFootnote && !p.isAuthorNote && !p.isChapterHeader && !p.isMetaLine
+    );
+    if (!bodyParas.length) { showToast('Нет текста для проверки'); return; }
+
+    state.aiAbort = new AbortController();
+    el.aiProgress.classList.remove('hidden');
+    el.btnAiAudit.disabled = true;
+    if (el.btnSpelling) el.btnSpelling.disabled = true;
+
+    try {
+      const { found, verdictMeta, droppedCount } = await K.AI.runSpellingCheckChunks({
+        bodyParas,
+        mode: getMode(),
+        preset: getPreset(),
+        opts: state.opts,
+        api: state.api,
+        signal: state.aiAbort.signal,
+        onProgress: (pct, label) => {
+          if (label) el.aiProgressText.textContent = label;
+          el.aiProgressFill.style.width = `${pct}%`;
+        }
+      });
+
+      state.spellingIssues = found;
+      state.spellingVerdict = {
+        status: (verdictMeta && verdictMeta.status) || (found.length ? 'warn' : 'ok'),
+        label: (verdictMeta && verdictMeta.label) || (found.length ? `${found.length} прав.` : 'Без ошибок'),
+        byKind: (verdictMeta && verdictMeta.byKind) || { ortho: 0, punct: 0, grammar: 0, tense: 0 },
+        keptCount: found.length,
+        droppedCount: droppedCount || 0,
+        model: state.api.model
+      };
+      state.activeCategories.add('spelling');
+      state.xrayLayer = 'spelling';
+      runAnalysis(true);
+      const dropNote = droppedCount > 0 ? ` · отсеяно фильтром: ${droppedCount}` : '';
+      showToast(`Правописание готово · правок: ${found.length}${dropNote}`);
+    } catch (err) {
+      if (err.name === 'AbortError') showToast('Проверка правописания остановлена');
+      else showToast('Ошибка API: ' + err.message);
+    } finally {
+      el.aiProgress.classList.add('hidden');
+      el.btnAiAudit.disabled = false;
+      if (el.btnSpelling) el.btnSpelling.disabled = false;
       state.aiAbort = null;
     }
   }
@@ -142,11 +201,14 @@
     btnPresets: $('btnPresets'), activePresetLabel: $('activePresetLabel'),
     modeHintText: $('modeHintText'), btnInlineHelp: $('btnInlineHelp'),
     tabEditor: $('tabEditor'), tabXray: $('tabXray'),
-    btnAnalyze: $('btnAnalyze'), btnAiAudit: $('btnAiAudit'),
+    btnAnalyze: $('btnAnalyze'), btnSpelling: $('btnSpelling'), btnAiAudit: $('btnAiAudit'),
     aiProgress: $('aiProgress'), aiProgressText: $('aiProgressText'), aiProgressFill: $('aiProgressFill'), btnCancelAi: $('btnCancelAi'),
     dashboard: $('dashboard'), verdictRow: $('verdictRow'), metricsStrip: $('metricsStrip'),
     autofixBar: $('autofixBar'), btnAutoFixTech: $('btnAutoFixTech'), autoFixLabel: $('autoFixLabel'), btnUndoFix: $('btnUndoFix'),
     btnSessionReport: $('btnSessionReport'), sessionReportBtnLabel: $('sessionReportBtnLabel'),
+    btnCopyTechLog: $('btnCopyTechLog'),
+    xrayLayerTabs: $('xrayLayerTabs'), layerCnt1: $('layerCnt1'), layerCntSpell: $('layerCntSpell'), layerCntAi: $('layerCntAi'),
+    layerEmptyCta: $('layerEmptyCta'),
     reportModal: $('reportModal'), reportModalBody: $('reportModalBody'),
     btnCloseReport: $('btnCloseReport'), btnCopyReport: $('btnCopyReport'), btnOkReport: $('btnOkReport'),
     categoryPills: $('categoryPills'), severityPills: $('severityPills'),
@@ -210,7 +272,12 @@
 
   function getFilteredIssues() {
     if (!state.analysis) return [];
-    return state.analysis.issues.filter(i => state.activeCategories.has(i.category) && (state.activeSeverity === 'all' || i.severity === state.activeSeverity));
+    return state.analysis.issues.filter(i => {
+      if (state.xrayLayer === 'layer1' && (i.category === 'spelling' || i.category === 'ai_deep')) return false;
+      if (state.xrayLayer === 'spelling' && i.category !== 'spelling') return false;
+      if (state.xrayLayer === 'ai_deep' && i.category !== 'ai_deep') return false;
+      return state.activeCategories.has(i.category) && (state.activeSeverity === 'all' || i.severity === state.activeSeverity);
+    });
   }
 
   function renderDashboard() {
@@ -274,6 +341,13 @@
           ${escapeHtml(penaltySummary)}
           <span style="color:var(--text-muted);">${escapeHtml(autoNamesNote)} Нажмите на любую строку таблицы ниже, чтобы отфильтровать находки.</span>
         </p>
+        ${state.spellingVerdict ? `
+          <div class="verdict-spell-box">
+            <strong>Правописание (${escapeHtml(state.spellingVerdict.model || state.api.model)} · ${escapeHtml(state.spellingVerdict.label)}):</strong>
+            орфография: ${state.spellingVerdict.byKind.ortho || 0} · запятые: ${state.spellingVerdict.byKind.punct || 0} · грамматика: ${state.spellingVerdict.byKind.grammar || 0} · времена: ${state.spellingVerdict.byKind.tense || 0}.
+            ${state.spellingVerdict.droppedCount ? `<span style="color:var(--text-muted);">(фильтр отсеял: ${state.spellingVerdict.droppedCount})</span>` : ''}
+          </div>
+        ` : ''}
         ${state.deepAiVerdict ? `
           <div class="verdict-ai-box">
             <strong>ИИ-аудит (${escapeHtml(state.deepAiVerdict.model || state.api.model)} · ${escapeHtml(state.deepAiVerdict.label)}):</strong>
@@ -292,7 +366,7 @@
     };
 
     const statusBadge = (row) => {
-      if (row.id === 'ai_deep_row') {
+      if (row.id === 'ai_deep_row' || row.id === 'spelling_row') {
         return `<span class="lab-badge ${row.status}">${escapeHtml(row.badgeLabel || 'Проверено')}</span>`;
       }
       if (!row.affectsScore) {
@@ -306,6 +380,29 @@
     };
 
     const displayRows = [...rows];
+    if (state.spellingVerdict) {
+      const sv = state.spellingVerdict;
+      const sCnt = issues.filter(i => i.category === 'spelling').length;
+      const bk = sv.byKind || {};
+      const detailParts = [];
+      if (bk.ortho) detailParts.push(`орф.: ${bk.ortho}`);
+      if (bk.punct) detailParts.push(`зап.: ${bk.punct}`);
+      if (bk.grammar) detailParts.push(`грам.: ${bk.grammar}`);
+      if (bk.tense) detailParts.push(`врем.: ${bk.tense}`);
+      displayRows.push({
+        id: 'spelling_row',
+        label: `Правописание (${sv.model || state.api.model})`,
+        sub: `строгий корректор (Слой 2 · 0 правок стиля${sv.droppedCount ? ` · отсеяно: ${sv.droppedCount}` : ''})`,
+        value: sCnt === 0 ? 'Чисто' : `${sCnt} ош.`,
+        detail: detailParts.length ? detailParts.join(' · ') : 'ошибок не найдено',
+        norm: '0 ошибок',
+        status: sCnt === 0 ? 'ok' : (sCnt <= 5 ? 'warn' : 'err'),
+        badgeLabel: sCnt === 0 ? 'Чисто' : 'Поправить',
+        penalty: 0,
+        affectsScore: false,
+        cats: ['spelling']
+      });
+    }
     if (state.deepAiVerdict) {
       const dv = state.deepAiVerdict;
       const dCnt = issues.filter(i => i.category === 'ai_deep').length;
@@ -351,7 +448,7 @@
         </thead>
         <tbody>
           ${displayRows.map(row => `
-            <tr class="lab-row${row.affectsScore ? '' : ' lab-row-tech'}${row.id === 'ai_deep_row' ? ' lab-row-ai' : ''}${isRowFocused(row) ? ' focused' : ''}" data-row-cats="${row.cats.join(',')}">
+            <tr class="lab-row${row.affectsScore ? '' : ' lab-row-tech'}${row.id === 'ai_deep_row' ? ' lab-row-ai' : ''}${row.id === 'spelling_row' ? ' lab-row-spell' : ''}${isRowFocused(row) ? ' focused' : ''}" data-row-cats="${row.cats.join(',')}">
               <td class="cell-crit">
                 <div class="crit-name"><span class="dot ${row.status}"></span>${escapeHtml(row.label)}</div>
                 <div class="crit-sub">${escapeHtml(row.sub)}</div>
@@ -368,12 +465,38 @@
       </table>
     `;
 
+    // Обновляем вкладки слоёв в Рентгене
+    const l1Count = issues.filter(i => i.category !== 'spelling' && i.category !== 'ai_deep').length;
+    const spellCount = issues.filter(i => i.category === 'spelling').length;
+    const aiDeepCount = issues.filter(i => i.category === 'ai_deep').length;
+    if (el.layerCnt1) el.layerCnt1.textContent = l1Count;
+    if (el.layerCntSpell) el.layerCntSpell.textContent = state.spellingVerdict ? spellCount : '—';
+    if (el.layerCntAi) el.layerCntAi.textContent = state.deepAiVerdict ? aiDeepCount : '—';
+    if (el.xrayLayerTabs) {
+      el.xrayLayerTabs.querySelectorAll('[data-layer]').forEach(b => b.classList.toggle('active', b.dataset.layer === state.xrayLayer));
+    }
+    if (el.layerEmptyCta) {
+      if (state.xrayLayer === 'spelling' && !state.spellingVerdict) {
+        el.layerEmptyCta.classList.remove('hidden');
+        el.layerEmptyCta.innerHTML = `<span><b>Вкладка «Правописание» (Слой 2):</b> находит опечатки, сложные запятые, сбитые падежи и скачки времени без правки авторского стиля.</span><button type="button" class="btn btn-sm btn-spell js-run-spelling-cta">Проверить правописание</button>`;
+      } else if (state.xrayLayer === 'ai_deep' && !state.deepAiVerdict) {
+        el.layerEmptyCta.classList.remove('hidden');
+        el.layerEmptyCta.innerHTML = `<span><b>Вкладка «ИИ-редактор» (Слой 2):</b> глубокий смысловой аудит всей главы (калька, логика, нейро-глянец, точка зрения).</span><button type="button" class="btn btn-sm btn-ai js-run-audit-cta">Запустить ИИ-аудит</button>`;
+      } else {
+        el.layerEmptyCta.classList.add('hidden');
+        el.layerEmptyCta.innerHTML = '';
+      }
+    }
+
     el.categoryPills.innerHTML = Object.entries(CATEGORIES).map(([k, m]) => {
+      if (state.xrayLayer === 'layer1' && (k === 'spelling' || k === 'ai_deep')) return '';
+      if (state.xrayLayer === 'spelling' && k !== 'spelling') return '';
+      if (state.xrayLayer === 'ai_deep' && k !== 'ai_deep') return '';
       const cnt = issues.filter(i => i.category === k).length;
-      if (cnt === 0 && (k === 'ai_deep' || k === 'glossary')) return '';
+      if (cnt === 0 && (k === 'ai_deep' || k === 'spelling' || k === 'glossary')) return '';
       const act = state.activeCategories.has(k) ? 'active' : '';
-      const aiCls = k === 'ai_deep' ? ' pill-ai' : '';
-      return `<button class="pill ${act}${aiCls}" data-cat="${k}">${m.label} <span class="cnt">${cnt}</span></button>`;
+      const extraCls = k === 'ai_deep' ? ' pill-ai' : k === 'spelling' ? ' pill-spell' : '';
+      return `<button class="pill ${act}${extraCls}" data-cat="${k}">${m.label} <span class="cnt">${cnt}</span></button>`;
     }).join('');
 
     const sevs = [
@@ -445,7 +568,7 @@
         for (const iss of clean) {
           if (iss.start > pos) html += escapeHtml(p.text.slice(pos - p.start, iss.start - p.start));
           const sel = iss.id === state.selectedIssueId ? ' selected' : '';
-          const cls = iss.category === 'ai_deep' ? 'hl-ai_deep' : `hl-${iss.severity}`;
+          const cls = iss.category === 'spelling' ? 'hl-spelling' : iss.category === 'ai_deep' ? 'hl-ai_deep' : `hl-${iss.severity}`;
           html += `<mark class="hl ${cls}${sel}" data-issue-id="${iss.id}">${escapeHtml(p.text.slice(iss.start - p.start, iss.end - p.start))}</mark>`;
           pos = iss.end;
         }
@@ -475,7 +598,7 @@
     el.issueListCount.textContent = list.length;
     if (!list.length) { el.issueList.innerHTML = '<div class="empty-note">По выбранным фильтрам чисто.</div>'; return; }
 
-    const dotCol = (i) => i.category === 'ai_deep' ? 'var(--ai-accent)' : i.severity === 'error' ? 'var(--err-border)' : i.severity === 'warn' ? 'var(--warn-border)' : 'var(--info-border)';
+    const dotCol = (i) => i.category === 'spelling' ? 'var(--spell-border)' : i.category === 'ai_deep' ? 'var(--ai-accent)' : i.severity === 'error' ? 'var(--err-border)' : i.severity === 'warn' ? 'var(--warn-border)' : 'var(--info-border)';
 
     if (state.groupIssues) {
       const groups = new Map();
@@ -513,16 +636,22 @@
     const pObj = state.analysis.paragraphs[iss.paraIdx];
     const defRepl = iss.replace !== undefined ? iss.replace : (!iss.isParaLevel ? iss.text : '');
     const cached = state.variantCache.get(iss.id);
+    const isSpell = iss.category === 'spelling';
     const stCls = iss.severity === 'error' ? 'err' : iss.severity === 'warn' ? 'warn' : 'ok';
-    const stTxt = iss.category === 'ai_deep' ? 'ИИ-аудит' : iss.severity === 'error' ? 'Ошибка' : iss.severity === 'warn' ? 'Внимание' : 'Инфо';
-    const hasChips = (iss.chips && iss.chips.length > 0) || iss.canDelete;
+    const stTxt = isSpell ? (iss.kindLabel || 'Правописание') : iss.category === 'ai_deep' ? 'ИИ-аудит' : iss.severity === 'error' ? 'Ошибка' : iss.severity === 'warn' ? 'Внимание' : 'Инфо';
+    const hasChips = !isSpell && ((iss.chips && iss.chips.length > 0) || iss.canDelete);
 
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-        <span class="status-chip ${stCls}">${stTxt}</span>
+        <span class="status-chip ${stCls}">${escapeHtml(stTxt)}</span>
         <span style="font-size:12px;color:var(--text-muted);">${CATEGORIES[iss.category].label}</span>
       </div>
-      <div class="quote-box">${escapeHtml(iss.text)}</div>
+      ${isSpell && iss.replace ? `
+        <div class="spell-diff-box">
+          <div class="spell-diff-old">${escapeHtml(iss.text)}</div>
+          <div class="spell-diff-new">→ ${escapeHtml(iss.replace)}</div>
+        </div>
+      ` : `<div class="quote-box">${escapeHtml(iss.text)}</div>`}
       <p class="detail-reason">${escapeHtml(iss.reason)}</p>
       ${iss.suggest ? `<div class="detail-hint">${escapeHtml(iss.suggest)}</div>` : ''}
 
@@ -533,11 +662,11 @@
         </div>
       ` : ''}
 
-      <div style="display:flex;flex-direction:column;gap:6px;">
+      ${!isSpell ? `<div style="display:flex;flex-direction:column;gap:6px;">
         <button class="btn btn-ai-outline btn-sm" data-ask-ai="1">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
           ${cached ? 'Обновить живые варианты (ИИ)' : 'Подобрать живые варианты (ИИ)'}
-        </button>
+        </button>` : '<div class="hidden">'}
         ${cached ? `
           <div class="ai-var-list">
             ${cached.map((v, idx) => `
@@ -787,7 +916,7 @@
       initialWords: stats.words,
       initialLiveliness: Math.max(0, 100 - stats.aiRisk),
       initialTechErrors: stats.techGlossaryErrors || 0,
-      initialTotalIssues: issues.length,
+      initialTotalIssues: typeof stats.layer1IssuesCount === 'number' ? stats.layer1IssuesCount : issues.length,
       autoFixed: 0,
       manualFixes: 0,
       aiFixes: 0,
@@ -798,7 +927,7 @@
   function runAnalysis(switchXray = true) {
     state.text = el.sourceText.value;
     saveDraft();
-    state.analysis = analyzeText(state.text, getMode(), getPreset(), state.opts, state.ignoredKeys, state.deepAiIssues);
+    state.analysis = analyzeText(state.text, getMode(), getPreset(), state.opts, state.ignoredKeys, state.deepAiIssues, state.spellingIssues);
     initSessionIfNeeded(state.analysis);
     renderDashboard();
     renderChapterPaper();
@@ -828,12 +957,34 @@
     el.sheetBackdrop.classList.add('open'); el.bottomSheet.classList.add('open');
     el.bottomSheet.setAttribute('aria-hidden', 'false');
   }
-  function closeBottomSheet() {
+  function closeBottomSheet(clearSelection = false) {
     el.sheetBackdrop.classList.remove('open'); el.bottomSheet.classList.remove('open');
     el.bottomSheet.setAttribute('aria-hidden', 'true');
+    if (clearSelection) clearIssueSelection();
+  }
+
+  // Сбрасываем выделение и возвращаем все обычные подчёркивания в абзаце (фикс залипания Анафоры / Онканья)
+  function clearIssueSelection() {
+    if (!state.selectedIssueId) return;
+    const prevIss = state.analysis ? state.analysis.issues.find(i => i.id === state.selectedIssueId) : null;
+    state.selectedIssueId = null;
+    if (prevIss && prevIss.isParaLevel) {
+      const sy = window.scrollY;
+      renderChapterPaper();
+      renderIssueList();
+      window.scrollTo({ top: sy });
+    } else {
+      document.querySelectorAll('[data-issue-id].selected').forEach(n => n.classList.remove('selected'));
+    }
+    renderActiveIssue();
   }
 
   function selectIssue(id, scrollMark = false, openSheet = true) {
+    // Повторный клик по уже выбранной плашке на десктопе снимает фокус и возвращает все подчёркивания
+    if (id === state.selectedIssueId && !scrollMark && window.innerWidth > 960) {
+      clearIssueSelection();
+      return;
+    }
     const prevIss = state.analysis && state.selectedIssueId ? state.analysis.issues.find(i => i.id === state.selectedIssueId) : null;
     const nextIss = state.analysis ? state.analysis.issues.find(i => i.id === id) : null;
     const needPaperRedraw = Boolean((prevIss && prevIss.isParaLevel) || (nextIss && nextIss.isParaLevel));
@@ -948,7 +1099,7 @@
     if (!btn) return;
     const hadAi = Boolean(state.deepAiVerdict);
     state.modeId = btn.dataset.mode;
-    state.deepAiIssues = []; state.deepAiVerdict = null;
+    state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
     el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
     saveOpts(); syncMenuLabels();
     if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
@@ -959,10 +1110,11 @@
   el.tabXray.addEventListener('click', () => setTab('xray'));
   el.btnAnalyze.addEventListener('click', () => {
     if (!el.sourceText.value.trim()) { showToast('Сначала вставьте текст'); return; }
-    state.deepAiIssues = []; state.deepAiVerdict = null;
+    state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
     runAnalysis(true);
     showToast('Проверка завершена');
   });
+  if (el.btnSpelling) el.btnSpelling.addEventListener('click', runSpellingCheck);
   el.btnAiAudit.addEventListener('click', runDeepAiAudit);
   el.btnCancelAi.addEventListener('click', () => { if (state.aiAbort) state.aiAbort.abort(); });
 
@@ -1005,11 +1157,7 @@
   el.verdictRow.addEventListener('click', (e) => {
     if (e.target.closest('.js-open-help')) { openHelpModal(); return; }
     if (e.target.closest('.js-copy-techlog')) {
-      const txt = K.AI && K.AI.formatTechLogText ? K.AI.formatTechLogText(state.api.key) : '';
-      if (!txt) { showToast('Техлог пока пуст — сначала запустите ИИ-аудит'); return; }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).then(() => showToast('Техлог ИИ (без ключа) скопирован')).catch(() => fallbackCopy(txt));
-      } else fallbackCopy(txt);
+      copyFullTechLog();
     }
   });
 
@@ -1032,7 +1180,7 @@
         throw new Error('Поддерживаются файлы .txt, .md, .fb2 и .docx');
       }
       el.sourceText.value = extracted;
-      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null;
+      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
       updateLiveCounter(); runAnalysis(true);
       showToast(`Открыт файл: ${file.name}`);
     } catch (err) {
@@ -1062,8 +1210,45 @@
     showToast('Файл сохранён');
   });
 
+  function copyFullTechLog() {
+    if (!K.AI || !K.AI.formatFullTechLogText) return;
+    const txt = K.AI.formatFullTechLogText({
+      analysis: state.analysis,
+      mode: getMode(),
+      preset: getPreset(),
+      opts: state.opts,
+      api: state.api
+    });
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => showToast('Единый техлог (без ключа) скопирован')).catch(() => fallbackCopy(txt));
+    } else fallbackCopy(txt);
+  }
+
   if (el.btnAutoFixTech) el.btnAutoFixTech.addEventListener('click', applyAutoFixTech);
   if (el.btnUndoFix) el.btnUndoFix.addEventListener('click', undoLastChange);
+  if (el.btnCopyTechLog) el.btnCopyTechLog.addEventListener('click', copyFullTechLog);
+
+  if (el.xrayLayerTabs) {
+    el.xrayLayerTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-layer]');
+      if (!btn) return;
+      const layer = btn.dataset.layer;
+      state.xrayLayer = layer;
+      if (layer === 'spelling') state.activeCategories.add('spelling');
+      else if (layer === 'ai_deep') state.activeCategories.add('ai_deep');
+      else if (layer === 'all') state.activeCategories = new Set(Object.keys(CATEGORIES));
+      clearIssueSelection();
+      renderDashboard();
+      renderChapterPaper();
+      renderIssueList();
+    });
+  }
+  if (el.layerEmptyCta) {
+    el.layerEmptyCta.addEventListener('click', (e) => {
+      if (e.target.closest('.js-run-spelling-cta')) { runSpellingCheck(); return; }
+      if (e.target.closest('.js-run-audit-cta')) { runDeepAiAudit(); return; }
+    });
+  }
 
   el.btnClearEditor.addEventListener('click', () => {
     if (el.sourceText.value.trim() && !confirm('Очистить текст?')) return;
@@ -1137,15 +1322,20 @@
     const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
     const curLive = Math.max(0, 100 - stats.aiRisk);
     const curTech = stats.techGlossaryErrors || 0;
+    const curL1 = typeof stats.layer1IssuesCount === 'number' ? stats.layer1IssuesCount : issues.length;
     const dLive = curLive - s.initialLiveliness;
     const lines = [
       `## Отчёт «Камертона» (${getMode().name})`,
       `- **Объём:** ${stats.words.toLocaleString('ru-RU')} слов · ${stats.paragraphs} абз.`,
       `- **Индекс живости (Слой 1):** ${s.initialLiveliness} → **${curLive}** (${dLive >= 0 ? '+' : ''}${dLive})`,
       `- **Технические ошибки (Ё, тире, кавычки, мат):** ${s.initialTechErrors} → **${curTech}**`,
-      `- **Всего находок:** ${s.initialTotalIssues} → **${issues.length}**`,
+      `- **Находок (Слой 1):** ${s.initialTotalIssues} → **${curL1}**`,
       `- **Применено правок:** авточистка — ${s.autoFixed}, вручную — ${s.manualFixes}, через ИИ — ${s.aiFixes}, скрыто — ${s.ignored}`
     ];
+    if (state.spellingVerdict) {
+      const sv = state.spellingVerdict;
+      lines.push(`- **Правописание (${sv.model || state.api.model}):** ${sv.label} (орф.: ${sv.byKind.ortho || 0}, зап.: ${sv.byKind.punct || 0}, грам.: ${sv.byKind.grammar || 0}, врем.: ${sv.byKind.tense || 0})`);
+    }
     if (state.deepAiVerdict) {
       lines.push(`- **ИИ-аудит (${state.deepAiVerdict.model || state.api.model}):** ${state.deepAiVerdict.label} (${state.deepAiVerdict.keptCount} зам.) — ${state.deepAiVerdict.summary}`);
     }
@@ -1171,8 +1361,8 @@
           <strong class="report-num">${s.initialTechErrors} → ${curTech} ${dTech > 0 ? `<span class="rep-up">−${dTech}</span>` : ''}</strong>
         </div>
         <div class="report-stat">
-          <span class="report-lbl">Всего находок</span>
-          <strong class="report-num">${s.initialTotalIssues} → ${issues.length}</strong>
+          <span class="report-lbl">Находок (Слой 1)</span>
+          <strong class="report-num">${s.initialTotalIssues} → ${typeof stats.layer1IssuesCount === 'number' ? stats.layer1IssuesCount : issues.length}</strong>
         </div>
         <div class="report-stat">
           <span class="report-lbl">Объём текста</span>
@@ -1181,6 +1371,7 @@
       </div>
       <div class="detail-hint">
         <b>Правки за сессию:</b> авточистка — <b>${s.autoFixed}</b> · вручную — <b>${s.manualFixes}</b> · через ИИ — <b>${s.aiFixes}</b> · скрыто — <b>${s.ignored}</b>.
+        ${state.spellingVerdict ? `<br><br><b>Правописание (${escapeHtml(state.spellingVerdict.model || state.api.model)}):</b> ${escapeHtml(state.spellingVerdict.label)} (орф.: ${state.spellingVerdict.byKind.ortho || 0}, зап.: ${state.spellingVerdict.byKind.punct || 0}, грам.: ${state.spellingVerdict.byKind.grammar || 0}, врем.: ${state.spellingVerdict.byKind.tense || 0}).` : ''}
         ${state.deepAiVerdict ? `<br><br><b>ИИ-аудит (${escapeHtml(state.deepAiVerdict.model || state.api.model)}):</b> ${escapeHtml(state.deepAiVerdict.label)} (${state.deepAiVerdict.keptCount} зам.) — ${escapeHtml(state.deepAiVerdict.summary)}` : ''}
       </div>
     `;
@@ -1207,9 +1398,11 @@
     const allCats = Object.keys(CATEGORIES);
     const alreadyFocused = state.activeCategories.size === cats.length && cats.every(c => state.activeCategories.has(c));
     if (alreadyFocused) {
+      state.xrayLayer = 'all';
       state.activeCategories = new Set(allCats);
       showToast('Фильтр сброшен: показаны все категории');
     } else {
+      state.xrayLayer = cats.length === 1 && (cats[0] === 'spelling' || cats[0] === 'ai_deep') ? cats[0] : 'all';
       state.activeCategories = new Set(cats);
       const name = tr.querySelector('.crit-name')?.textContent?.trim() || 'Фильтр';
       showToast(`Фильтр: ${name}`);
@@ -1242,8 +1435,8 @@
     el.rhythmPicked.innerHTML = `<b>Абз. ${s.paraDisplayNum} · ${s.wordCount} сл.:</b> ${escapeHtml(s.text.slice(0, 140))}${s.text.length > 140 ? '…' : ''}`;
   });
 
-  el.sheetBackdrop.addEventListener('click', closeBottomSheet);
-  el.btnSheetClose.addEventListener('click', closeBottomSheet);
+  el.sheetBackdrop.addEventListener('click', () => closeBottomSheet(true));
+  el.btnSheetClose.addEventListener('click', () => closeBottomSheet(true));
   el.btnSheetPrev.addEventListener('click', () => stepIssue(-1));
   el.btnSheetNext.addEventListener('click', () => stepIssue(1));
 

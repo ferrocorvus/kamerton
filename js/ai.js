@@ -1,14 +1,16 @@
 /* ==========================================================================
    КАМЕРТОН — МОДУЛЬ ИИ-API, СЛОЙ 2 (js/ai.js)
-   Шаг 3.1: раздельная температура по задачам (0.0 / 0.1 / 0.65),
-   анти-галлюцинационный JS-фильтр, стабильная оценка без гадания LLM,
-   правила 1-го лица и диагностический техлог без API-ключа.
+   Шаг 3.2: строгий корректор «Правописание» (temp: 0.0), стабильный ИИ-аудит
+   (temp: 0.1), вылеченные «Живые варианты» (temp: 0.45, учёт мата со *),
+   анти-галлюцинационные JS-фильтры и единый техлог без API-ключа.
    ========================================================================== */
 (function (K) {
   'use strict';
 
   const DEFAULT_SYSTEM_PROMPT = 'Отвечай строго валидным JSON без markdown-обёртки, пояснений и лишнего текста.';
-  let lastTechLog = null;
+  let lastAuditLog = null;
+  let lastSpellingLog = null;
+  const lastVariantsLogs = [];
 
   function parseJsonRobust(rawText) {
     if (!rawText) throw new Error('Модель вернула пустой ответ.');
@@ -91,7 +93,7 @@
 
     // 2) Мягкий поиск (устойчив к замене «» на "", — на -, ё на е, лишним пробелам)
     const normQ = normalizeWithMap(q).text;
-    if (normQ.length < 4) return null;
+    if (normQ.length < 3) return null;
 
     for (let idx = 0; idx < chunkParas.length; idx++) {
       const p = chunkParas[idx];
@@ -136,14 +138,12 @@
     const clean = targetWord.toLowerCase().replace(/ё/g, 'е').trim();
     if (!clean) return 0;
 
-    // Берём текущий абзац + ближайших соседей (повтор может быть на стыке соседних абзацев)
     const parts = [];
     if (chunkPos > 0) parts.push(chunkParas[chunkPos - 1].text);
     parts.push(chunkParas[chunkPos].text);
     if (chunkPos + 1 < chunkParas.length) parts.push(chunkParas[chunkPos + 1].text);
     const windowText = parts.join(' ').toLowerCase().replace(/ё/g, 'е');
 
-    // Если указано словосочетание (например, «с собой») — считаем точные вхождения фразы
     if (/\s+/.test(clean)) {
       const esc = (K.Utils && K.Utils.escapeRegex)
         ? K.Utils.escapeRegex(clean)
@@ -152,7 +152,6 @@
       return (windowText.match(re) || []).length;
     }
 
-    // Одиночное слово: сравниваем по основе (stemRu), а для коротких слов (<4) — точно
     const words = windowText.match(/[а-яёa-z]+/g) || [];
     if (clean.length < 4) {
       let c = 0;
@@ -198,14 +197,12 @@
         continue;
       }
 
-      // Проверка «пустышки» (предложенная замена идентична оригиналу)
       let replaceVal = raw.replace !== undefined && raw.replace !== null ? String(raw.replace).trim() : '';
       if (replaceVal && normalizeSimple(replaceVal) === normalizeSimple(hit.matchedQuote)) {
         dropped.push({ quote: hit.matchedQuote, title, reason, dropReason: 'noop_replace' });
         continue;
       }
 
-      // Анти-галлюцинация для тавтологий / повторов: слово обязано быть названо и реально повторяться >= 2 раз
       const isTautology = kind === 'tautology' || TAUTOLOGY_SIGNAL_RE.test(`${title} ${reason}`);
       let finalTitle = title;
       if (isTautology) {
@@ -231,7 +228,6 @@
         }
       }
 
-      // Дедупликация одинаковых находок в одном абзаце
       const dedupKey = `${hit.paraIndex}|${hit.localStart}|${hit.localEnd}`;
       if (seen.has(dedupKey)) {
         dropped.push({ quote: hit.matchedQuote, title: finalTitle, reason, dropReason: 'duplicate_span' });
@@ -252,6 +248,127 @@
         reason: reason || 'Смысловое замечание ИИ-аудита.',
         suggest: raw.suggest ? String(raw.suggest).trim() : 'Рекомендация ИИ-аудита.',
         replace: replaceVal || undefined
+      });
+    }
+
+    return { kept, dropped };
+  }
+
+  /* --------------------------------------------------------------------------
+     Анти-галлюцинационный и анти-стилевой JS-фильтр «Правописания»
+     -------------------------------------------------------------------------- */
+  function extractWordsNorm(str) {
+    return (String(str || '').toLowerCase().replace(/ё/g, 'е').match(/[а-яa-z0-9*]+/g) || []);
+  }
+
+  function isLikelyStyleRewrite(origQuote, replQuote, kind) {
+    const w1 = extractWordsNorm(origQuote);
+    const w2 = extractWordsNorm(replQuote);
+    if (!w1.length || !w2.length) return false;
+
+    // Для пунктуации слова вообще не должны меняться!
+    if (kind === 'punct') {
+      if (w1.join(' ') !== w2.join(' ')) return true;
+      return false;
+    }
+
+    // Если корректор вдруг раздул или сжал фразу более чем на 2 слова — это правка стиля, а не корректура
+    if (Math.abs(w1.length - w2.length) > 2) return true;
+
+    // Для многословного фрагмента (>= 4 слов) проверяем, что сохранена большая часть слов/основ
+    if (w1.length >= 4) {
+      const stemFn = (K.Utils && K.Utils.stemRu) ? K.Utils.stemRu : (w) => w;
+      const s1 = w1.map(w => (w.length >= 4 ? stemFn(w) : w));
+      const s2 = new Set(w2.map(w => (w.length >= 4 ? stemFn(w) : w)));
+      let overlap = 0;
+      for (const s of s1) if (s2.has(s)) overlap++;
+      if (overlap / s1.length < 0.55) return true;
+    }
+    return false;
+  }
+
+  function verifyAndFilterSpellingIssues(rawIssues, chunkParas, opts) {
+    const kept = [];
+    const dropped = [];
+    const seen = new Set();
+    const VALID_KINDS = new Set(['ortho', 'punct', 'grammar', 'tense']);
+    const KIND_LABELS = {
+      ortho: 'Орфография',
+      punct: 'Пунктуация',
+      grammar: 'Грамматика',
+      tense: 'Сбой времени'
+    };
+
+    if (!Array.isArray(rawIssues)) return { kept, dropped };
+
+    for (const raw of rawIssues) {
+      if (!raw || typeof raw !== 'object') {
+        dropped.push({ quote: '', dropReason: 'invalid_object' });
+        continue;
+      }
+
+      const rawQuote = String(raw.quote || '').trim();
+      const replaceVal = String(raw.replace || '').trim();
+      const rawKind = String(raw.kind || 'ortho').toLowerCase().trim();
+      const kind = VALID_KINDS.has(rawKind) ? rawKind : 'ortho';
+      const rule = String(raw.rule || '').trim();
+      const reason = String(raw.reason || rule || '').trim();
+
+      if (rawQuote.length < 2 || rawQuote.length > 220) {
+        dropped.push({ quote: rawQuote.slice(0, 80), kind, dropReason: 'bad_quote_length' });
+        continue;
+      }
+      if (!replaceVal) {
+        dropped.push({ quote: rawQuote, kind, dropReason: 'empty_replace' });
+        continue;
+      }
+
+      const hit = findQuoteInChunk(rawQuote, chunkParas);
+      if (!hit) {
+        dropped.push({ quote: rawQuote, kind, replace: replaceVal, dropReason: 'quote_not_found' });
+        continue;
+      }
+
+      // Точное сравнение с оригиналом (пунктуация и регистр здесь важны!)
+      if (hit.matchedQuote === replaceVal) {
+        dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, dropReason: 'noop_replace' });
+        continue;
+      }
+
+      // Если единственное отличие — только е/ё, а в Слое 1 уже включена Ё-фикация, не дублируем мелочь
+      if (opts && opts.yoStrict && hit.matchedQuote.replace(/ё/g, 'е').replace(/Ё/g, 'Е') === replaceVal.replace(/ё/g, 'е').replace(/Ё/g, 'Е')) {
+        dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, dropReason: 'yo_handled_by_layer1' });
+        continue;
+      }
+
+      // Защита от переписывания стиля под видом корректуры
+      if (isLikelyStyleRewrite(hit.matchedQuote, replaceVal, kind)) {
+        dropped.push({ quote: hit.matchedQuote, kind, replace: replaceVal, reason, dropReason: 'style_rewrite_blocked' });
+        continue;
+      }
+
+      const dedupKey = `${hit.paraIndex}|${hit.localStart}|${hit.localEnd}`;
+      if (seen.has(dedupKey)) {
+        dropped.push({ quote: hit.matchedQuote, kind, dropReason: 'duplicate_span' });
+        continue;
+      }
+      seen.add(dedupKey);
+
+      const label = KIND_LABELS[kind] || 'Правописание';
+      const shortFrag = hit.matchedQuote.length > 34 ? hit.matchedQuote.slice(0, 32) + '…' : hit.matchedQuote;
+      const severity = raw.severity === 'warn' ? 'warn' : 'error';
+
+      kept.push({
+        quote: hit.matchedQuote,
+        paraIndex: hit.paraIndex,
+        localStart: hit.localStart,
+        localEnd: hit.localEnd,
+        kind,
+        title: `${label}: «${shortFrag}»`,
+        severity,
+        reason: reason || `${label}: требуется корректорская правка.`,
+        rule: rule || '',
+        replace: replaceVal
       });
     }
 
@@ -280,8 +397,19 @@
     return { status: 'err', label: 'Нужна редактура', errorCount, warnCount, rate: Number(rate.toFixed(1)) };
   }
 
+  function computeSpellingVerdict(keptIssues) {
+    const byKind = { ortho: 0, punct: 0, grammar: 0, tense: 0 };
+    for (const it of keptIssues) {
+      if (byKind[it.kind] !== undefined) byKind[it.kind]++;
+    }
+    const total = keptIssues.length;
+    if (total === 0) return { status: 'ok', label: 'Без ошибок', total, byKind };
+    if (total <= 5) return { status: 'warn', label: `${total} прав.`, total, byKind };
+    return { status: 'err', label: `${total} ош.`, total, byKind };
+  }
+
   /* --------------------------------------------------------------------------
-     Специальный блок правил 1-го лица для промптов Слоя 2
+     Правила 1-го лица и мата для промптов Слоя 2
      -------------------------------------------------------------------------- */
   function buildPovRulesBlock(opts) {
     if (!opts || opts.pov !== '1st') return '';
@@ -290,6 +418,17 @@
 - Анти-«эффект зеркала»: рассказчик не может видеть выражение своего лица, цвет своих глаз или свою позу со стороны (если в сцене нет зеркала/отражения).
 - Анти-телепатия: рассказчик не знает напрямую чужих мыслей и скрытых мотивов — только через внешние признаки (взгляд, интонацию, жест) или собственные догадки.
 - Бережная чистка «я»: не превращай фразы рассказчика в сухой телеграфный рапорт без подлежащих.`;
+  }
+
+  function buildProfanityRulesBlock(opts) {
+    const pm = (opts && opts.profanityMode) || 'star';
+    if (pm === 'star') {
+      return '\nПРАВИЛО МАТА: если в оригинале есть мат или ты используешь крепкое слово в голосе героя, ОБЯЗАТЕЛЬНО маскируй ровно одну гласную в корне звёздочкой «*» (например: х*й, бл*дь, п*здец, еб*ть). Никогда не пиши открытый мат без «*»!';
+    }
+    if (pm === 'ban') {
+      return '\nПРАВИЛО МАТА: обсценная лексика запрещена даже со звёздочкой — используй только литературные экспрессивные аналоги.';
+    }
+    return '\nПРАВИЛО МАТА: не цензурь и не сглаживай авторскую лексику и мат.';
   }
 
   /* --------------------------------------------------------------------------
@@ -379,7 +518,7 @@
   }
 
   /* --------------------------------------------------------------------------
-     Живые варианты (шторка правки) — temperature: 0.65
+     Живые варианты (шторка правки) — вылеченный промпт (temperature: 0.45)
      -------------------------------------------------------------------------- */
   async function fetchAiVariants({ iss, analysis, mode, preset, opts, api, excludeVariants }) {
     const pObj = analysis.paragraphs[iss.paraIdx];
@@ -387,15 +526,16 @@
     const nextP = analysis.paragraphs.slice(iss.paraIdx + 1).find(p => !p.isEmpty && !p.isSceneBreak && !p.isInlineFootnote);
     const whole = !!iss.isParaLevel;
     const povRules = buildPovRulesBlock(opts);
+    const profRules = buildProfanityRulesBlock(opts);
     const excludeList = Array.isArray(excludeVariants) && excludeVariants.length
       ? `\nНЕ повторяй уже отклонённые формулировки:\n${excludeVariants.slice(-6).map((x, i) => `${i + 1}. «${x}»`).join('\n')}\n`
       : '';
 
-    const prompt = `Ты — профессиональный литературный редактор.
+    const prompt = `Ты — опытный литературный редактор живой русской прозы. Твоя задача — починить конкретную шероховатость, НЕ ломая голос автора.
 Режим: ${mode.name}. ${mode.aiHint}
 ${preset.style_hint ? 'Пресет: ' + preset.style_hint : ''}
 ${api.style ? 'Доп. стиль: ' + api.style : ''}
-Повествование: ${opts.pov === '1st' ? '1-е лицо' : '3-е лицо'}. ${opts.yoStrict ? 'Используй букву «ё».' : ''}${povRules}
+Повествование: ${opts.pov === '1st' ? '1-е лицо' : '3-е лицо'}. ${opts.yoStrict ? 'Используй букву «ё».' : ''}${povRules}${profRules}
 
 Контекст до: ${prevP ? prevP.text : '(начало сцены)'}
 ТЕКУЩИЙ АБЗАЦ:
@@ -405,17 +545,188 @@ ${pObj ? pObj.text : iss.text}
 Проблема: ${iss.reason}
 Фрагмент: «${iss.text}»${excludeList}
 
-Предложи 3–4 живых, разных по интонации варианта исправления строго под контекст сцены. Не сглаживай и не цензурь авторскую интонацию и 18+/жёсткие детали.
+ЗАПРЕТЫ (КРИТИЧНО):
+- ЗАПРЕЩЕНО придумывать вычурные нейро-метафоры («плохо срежиссированный сон», «передоз снотворного», «статист», «в воздухе повисло» и т. п.).
+- ЗАПРЕЩЕНО скатываться в дешёвый уличный жаргон («отфутболил», «слился», «кинул»), если такого сленга нет в самой сцене.
+- Не меняй факты, имена, смысл реплики и градус эмоций автора.
+
+Предложи ровно 3 точных варианта в строго разных ролях:
+1. «Точечно» — минимальная правка, максимально близкая к словам автора.
+2. «Короче и суше» — без лишних слов и воды, плотный ритм.
+3. «Свободнее» — естественная русская перестройка фразы строго в регистре и голосе этой сцены.
 ${whole
   ? 'Верни 3 варианта переписанного абзаца целиком (isFullPara: true).'
-  : 'Верни варианты замены ТОЛЬКО фрагмента «' + iss.text + '» без поломки падежей и пунктуации. Если лучше перестроить весь абзац — ставь isFullPara: true.'}
+  : 'Верни варианты замены ТОЛЬКО фрагмента «' + iss.text + '» без поломки падежей и пунктуации. Ставь isFullPara: true только если иначе не исправить синтаксис.'}
 
 Строго JSON:
-{ "variants": [ { "text": "вариант", "note": "почему лучше (3-6 слов)", "isFullPara": ${whole} } ] }`;
+{ "variants": [ { "text": "вариант", "note": "роль и суть (3-6 слов)", "isFullPara": ${whole} } ] }`;
 
-    const res = await callAiJson(api, prompt, undefined, { retries: 1, temperature: 0.65 });
+    const VAR_TEMP = 0.45;
+    const resp = await callAiJson(api, prompt, undefined, { retries: 1, temperature: VAR_TEMP, returnMeta: true });
+    const res = resp.data || {};
     if (!Array.isArray(res.variants)) throw new Error('Некорректный формат ответа ИИ.');
+
+    lastVariantsLogs.push({
+      timestamp: new Date().toISOString(),
+      provider: api.provider,
+      model: api.model,
+      temperature: VAR_TEMP,
+      durationMs: resp.durationMs,
+      category: iss.category,
+      issueTitle: iss.shortTitle,
+      quote: iss.text,
+      reason: iss.reason,
+      variants: res.variants
+    });
+    if (lastVariantsLogs.length > 5) lastVariantsLogs.shift();
+
     return res.variants;
+  }
+
+  /* --------------------------------------------------------------------------
+     Вкладка «Правописание» (Слой 2) — строгий корректор, temperature: 0.0
+     -------------------------------------------------------------------------- */
+  async function runSpellingCheckChunks({ bodyParas, mode, preset, opts, api, signal, onProgress }) {
+    const MAX_CHUNK_WORDS = 3500;
+    const chunks = [];
+    let cur = [], wc = 0, totalWords = 0;
+
+    for (const p of bodyParas) {
+      const c = (p.text.match(/[а-яёА-ЯЁ*]+/g) || []).length;
+      totalWords += c;
+      if (wc + c > MAX_CHUNK_WORDS && cur.length) {
+        chunks.push({ paras: cur, words: wc });
+        cur = [p];
+        wc = c;
+      } else {
+        cur.push(p);
+        wc += c;
+      }
+    }
+    if (cur.length) chunks.push({ paras: cur, words: wc });
+
+    const SPELL_TEMP = 0.0;
+    const startedAt = Date.now();
+    const techLog = {
+      version: '3.2',
+      timestamp: new Date().toISOString(),
+      task: 'spelling',
+      provider: api.provider || 'unknown',
+      model: api.model || 'unknown',
+      temperature: SPELL_TEMP,
+      mode: mode ? mode.id : 'prose',
+      pov: (opts && opts.pov) || '3rd',
+      totalWords,
+      chunksCount: chunks.length,
+      durationMs: 0,
+      stats: { rawTotal: 0, keptTotal: 0, droppedTotal: 0, dropReasons: {} },
+      chunks: []
+    };
+
+    const found = [];
+
+    for (let i = 0; i < chunks.length; i++) {
+      const chunkObj = chunks[i];
+      if (onProgress) {
+        onProgress(
+          Math.round(((i + 0.25) / chunks.length) * 100),
+          chunks.length === 1
+            ? `Правописание (${api.model}): вычитываю главу как строгий корректор...`
+            : `Правописание (${api.model}): часть ${i + 1} из ${chunks.length}...`
+        );
+      }
+
+      const prevTail = i > 0
+        ? chunks[i - 1].paras.slice(-3).map(p => p.text).join('\n')
+        : '';
+      const chunkText = chunkObj.paras.map(p => p.text).join('\n\n');
+
+      const prompt = `Ты — строгий академический корректор русского языка (правила Розенталя и Лопатина).
+ТВОЯ ЕДИНСТВЕННАЯ ЗАДАЧА — находить ОБЪЕКТИВНЫЕ ошибки грамотности, НЕ меняя авторский стиль.
+${preset && preset.whitelist_names && preset.whitelist_names.length ? 'Разрешённые имена и термины книги (НЕ считать опечатками): ' + preset.whitelist_names.join(', ') + '.\n' : ''}
+${prevTail ? 'КОНТЕКСТ ИЗ ПРЕДЫДУЩЕЙ ЧАСТИ (ТОЛЬКО ДЛЯ СПРАВКИ ПО ВРЕМЕНИ ГЛАГОЛОВ, НЕ ПРАВИТЬ):\n' + prevTail + '\n\n' : ''}
+ИЩИ ТОЛЬКО 4 КАТЕГОРИИ ОШИБОК:
+1. "ortho" — орфография и опечатки (н/нн, слитно/раздельно/дефис, безударные, опечатки, путаница омонимов: одеть/надеть, компания/кампания, прибывать/пребывать).
+2. "punct" — явные ошибки пунктуации (пропущенные или лишние запятые в причастных/деепричастных оборотах, вводных, обращениях, сложных предложениях, стыках союзов, ошибки знаков в прямой речи).
+3. "grammar" — сбитые падежи, роды, числа, предлоги и согласование («рыжеволосого стюарда, стоящую», «об Джастина», «в сдаче», «несколько человек сказал»).
+4. "tense" — немотивированный случайный скачок глагольного времени (прошедшее ↔ настоящее ↔ будущее) в авторском повествовании. НЕ трогай переходы времени в прямой речи, внутренних мыслях, воспоминаниях и общих утверждениях.
+
+ЖЕЛЕЗНЫЕ ЗАПРЕТЫ (НАРУШЕНИЕ = БРАК):
+- НОЛЬ ПРАВОК СТИЛЯ! Не заменяй авторские слова синонимами, не «улучшай» ритм, не переписывай фразы.
+- НЕ трогай разговорный сленг, мат со «*», авторские тире «—», эмоциональный парцеллят и 18+ сцены.
+- НЕ придирайся к замене «е» на «ё» (это проверяет отдельный модуль).
+- НЕ выдумывай ошибки ради галочки! Если ошибок нет — верни "issues": [].
+- "quote" должен быть коротким ДОСЛОВНЫМ фрагментом из текста (2–12 слов, ровно столько, сколько нужно для точной привязки).
+- "replace" должен совпадать с "quote" во всём, КРОМЕ самого исправления ошибки (не меняй соседние слова и кавычки!).
+- Максимум 25 самых явных ошибок на часть.
+
+Строго JSON:
+{
+  "issues": [
+    {
+      "quote": "точная короткая цитата с ошибкой",
+      "replace": "та же цитата с исправленной ошибкой",
+      "kind": "ortho"|"punct"|"grammar"|"tense",
+      "severity": "error"|"warn",
+      "reason": "что именно неверно (коротко, 4-12 слов)",
+      "rule": "краткое правило русского языка (3-8 слов)"
+    }
+  ]
+}
+
+ТЕКСТ:
+${chunkText}`;
+
+      const resp = await callAiJson(api, prompt, signal, {
+        retries: 1,
+        temperature: SPELL_TEMP,
+        returnMeta: true
+      });
+      const res = resp.data || {};
+      const rawList = Array.isArray(res.issues) ? res.issues : [];
+      const { kept, dropped } = verifyAndFilterSpellingIssues(rawList, chunkObj.paras, opts);
+
+      found.push(...kept);
+      techLog.stats.rawTotal += rawList.length;
+      techLog.stats.keptTotal += kept.length;
+      techLog.stats.droppedTotal += dropped.length;
+      for (const d of dropped) {
+        techLog.stats.dropReasons[d.dropReason] = (techLog.stats.dropReasons[d.dropReason] || 0) + 1;
+      }
+      techLog.chunks.push({
+        index: i + 1,
+        words: chunkObj.words,
+        durationMs: resp.durationMs,
+        rawCount: rawList.length,
+        keptCount: kept.length,
+        droppedCount: dropped.length,
+        kept: kept.map(x => ({
+          paraIndex: x.paraIndex,
+          kind: x.kind,
+          quote: x.quote,
+          replace: x.replace,
+          rule: x.rule
+        })),
+        dropped
+      });
+
+      if (onProgress) {
+        onProgress(Math.round(((i + 1) / chunks.length) * 100));
+      }
+    }
+
+    techLog.durationMs = Date.now() - startedAt;
+    const verdictMeta = computeSpellingVerdict(found);
+    techLog.verdictMeta = verdictMeta;
+    lastSpellingLog = techLog;
+
+    return {
+      found,
+      verdictMeta,
+      droppedCount: techLog.stats.droppedTotal,
+      chunksCount: chunks.length,
+      techLog
+    };
   }
 
   /* --------------------------------------------------------------------------
@@ -441,11 +752,12 @@ ${whole
     if (cur.length) chunks.push({ paras: cur, words: wc });
 
     const povRules = buildPovRulesBlock(opts);
+    const profRules = buildProfanityRulesBlock(opts);
     const AUDIT_TEMP = 0.1;
     const startedAt = Date.now();
 
     const techLog = {
-      version: '3.1',
+      version: '3.2',
       timestamp: new Date().toISOString(),
       task: 'deep_audit',
       provider: api.provider || 'unknown',
@@ -483,14 +795,14 @@ ${whole
 Режим: ${mode.name}. ${mode.aiHint}
 Повествование: ${opts && opts.pov === '1st' ? '1-е лицо («я»)' : '3-е лицо («он / она»)'}.
 ${preset.style_hint ? 'Пресет / лор: ' + preset.style_hint : ''}
-${api.style ? 'Доп. стиль: ' + api.style : ''}${povRules}
+${api.style ? 'Доп. стиль: ' + api.style : ''}${povRules}${profRules}
 
 ${prevTail ? 'КОНТЕКСТ ИЗ ПРЕДЫДУЩЕЙ ЧАСТИ (ТОЛЬКО ДЛЯ СПРАВКИ, НЕ ПРАВИТЬ):\n' + prevTail + '\n\n' : ''}Прочитай ${chunks.length === 1 ? 'всю главу целиком' : `часть ${i + 1} из ${chunks.length}`} с учётом общего сюжета и мотивов героев.
 
 ЖЁСТКИЕ ПРАВИЛА (НАРУШЕНИЕ = БРАК):
 1. НЕ ВЫДУМЫВАЙ СЮЖЕТНЫЕ ФАКТЫ! Опирайся только на то, что прямо написано в тексте (не придумывай профессии, места работы, отношения или предысторию героев).
 2. НЕ ВЫДУМЫВАЙ ОШИБКИ РАДИ ГАЛОЧКИ! Если глава звучит живо и чисто — верни пустой массив "issues": [] и честно напиши это в "verdict".
-3. НЕ ЦЕНЗУРЬ и не сглаживай 18+/чувственные/жёсткие сцены, мат со «*» и характерный сленг героев.
+3. НЕ ЦЕНЗУРЬ и не сглаживай 18+/чувственные/жёсткие сцены и характерный сленг героев.
 4. ТАВТОЛОГИЯ И ПОВТОРЫ: если указываешь повтор или тавтологию (kind: "tautology"), ОБЯЗАТЕЛЬНО заполни поле "target_word" — конкретное повторяющееся слово (или фразу), которое РЕАЛЬНО встречается в этом абзаце минимум 2 раза. Если слово встречается 1 раз — это НЕ повтор, не пиши его!
 5. Поле "quote" обязано быть ТОЧНОЙ ДОСЛОВНОЙ цитатой из текста (10–180 символов), без пересказа и без сокращений через «...».
 6. Не выставляй числовых баллов и процентов — оценивай только конкретные проблемы (максимум 12 самых важных на часть):
@@ -552,7 +864,8 @@ ${chunkText}`;
           kind: x.kind,
           severity: x.severity,
           title: x.title,
-          quote: x.quote
+          quote: x.quote,
+          replace: x.replace || ''
         })),
         dropped
       });
@@ -565,7 +878,7 @@ ${chunkText}`;
     techLog.durationMs = Date.now() - startedAt;
     const verdictMeta = computeAuditVerdict(found, totalWords);
     techLog.verdictMeta = verdictMeta;
-    lastTechLog = techLog;
+    lastAuditLog = techLog;
 
     const summaryText = summaries.length <= 2
       ? summaries.join(' ')
@@ -582,16 +895,73 @@ ${chunkText}`;
   }
 
   function getLastTechLog() {
-    return lastTechLog;
+    return lastAuditLog || lastSpellingLog;
+  }
+
+  function formatFullTechLogText({ analysis, mode, preset, opts, api }) {
+    const payload = {
+      kamertonVersion: '3.2',
+      exportedAt: new Date().toISOString(),
+      config: {
+        mode: mode ? mode.id : 'prose',
+        preset: preset ? preset.id : 'none',
+        pov: opts ? opts.pov : '3rd',
+        profanityMode: opts ? opts.profanityMode : 'star',
+        yoStrict: opts ? Boolean(opts.yoStrict) : true,
+        provider: api ? api.provider : 'none',
+        model: api ? api.model : 'none'
+      },
+      layer1: null,
+      layer2: {
+        spelling: lastSpellingLog,
+        deep_audit: lastAuditLog,
+        recent_variants: lastVariantsLogs.slice(-3)
+      }
+    };
+
+    if (analysis && analysis.stats) {
+      const s = analysis.stats;
+      const topRules = new Map();
+      for (const iss of analysis.issues) {
+        if (iss.category === 'ai_deep' || iss.category === 'spelling') continue;
+        const k = `${iss.category}: ${iss.shortTitle.replace(/«[^»]+»/g, '«…»')}`;
+        topRules.set(k, (topRules.get(k) || 0) + 1);
+      }
+      const topSorted = Array.from(topRules.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 12)
+        .map(([rule, count]) => ({ rule, count }));
+
+      payload.layer1 = {
+        words: s.words,
+        paragraphs: s.paragraphs,
+        sentences: s.sentences,
+        liveliness: Math.max(0, 100 - s.aiRisk),
+        burstiness: Number(s.burstiness.toFixed(2)),
+        avgLen: Number(s.avgLen.toFixed(1)),
+        layer1IssuesCount: s.layer1IssuesCount,
+        autoFixCount: s.autoFixCount,
+        techGlossaryErrors: s.techGlossaryErrors,
+        autoProperCount: (s.autoProperNames || []).length,
+        rows: (s.diagnosticRows || []).map(r => ({ id: r.id, value: r.value, status: r.status, penalty: r.penalty })),
+        topRules: topSorted
+      };
+    }
+
+    let json = JSON.stringify(payload, null, 2);
+    const keysToMask = [];
+    if (api && api.key) keysToMask.push(api.key);
+    if (api && api.keys) {
+      Object.values(api.keys).forEach(k => { if (k && k.length >= 6) keysToMask.push(k); });
+    }
+    for (const secret of keysToMask) {
+      if (secret && secret.length >= 6) json = json.split(secret).join('[REDACTED_KEY]');
+    }
+    return `### Техлог Камертон v3.2 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   function formatTechLogText(secretKeyToMask) {
-    if (!lastTechLog) return '';
-    let json = JSON.stringify(lastTechLog, null, 2);
-    if (secretKeyToMask && secretKeyToMask.length >= 6) {
-      json = json.split(secretKeyToMask).join('[REDACTED_KEY]');
-    }
-    return `### Техлог Камертон (Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return formatFullTechLogText({ api: { key: secretKeyToMask } });
   }
 
   async function testConnection(apiConfig) {
@@ -604,12 +974,16 @@ ${chunkText}`;
   K.AI = {
     callAiJson,
     fetchAiVariants,
+    runSpellingCheckChunks,
     runDeepAuditChunks,
     verifyAndFilterAuditIssues,
+    verifyAndFilterSpellingIssues,
     findQuoteInChunk,
     normalizeWithMap,
     computeAuditVerdict,
+    computeSpellingVerdict,
     getLastTechLog,
+    formatFullTechLogText,
     formatTechLogText,
     testConnection
   };

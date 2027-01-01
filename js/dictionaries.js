@@ -353,6 +353,7 @@
 
   const CATEGORIES = {
     ai: { label: 'Следы ИИ и штампы' },
+    spelling: { label: 'Правописание (ИИ)' },
     ai_deep: { label: 'ИИ-аудит (Слой 2)' },
     style: { label: 'Канцелярит и стиль' },
     rhythm: { label: 'Ритм и время' },
