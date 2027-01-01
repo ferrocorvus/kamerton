@@ -78,7 +78,7 @@
         </button>
         <button id="menuDownload" class="menu-item">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Скачать .txt
+          Скачать чистовик (.docx / .md / .txt)
         </button>
         <div class="menu-sep"></div>
         <div class="menu-label">Параметры текста</div>
@@ -221,12 +221,16 @@
     <!-- EDITOR VIEW -->
     <section id="viewEditor" class="editor-card">
       <div class="editor-meta">
-        <span id="liveCounter">0 слов · 0 знаков · 0 абзацев</span>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span id="liveCounter">0 слов · 0 знаков · 0 абзацев</span>
+          <span id="saveState" class="save-state" aria-live="polite"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
             <input id="chkMonoFont" type="checkbox" /> Моноширинный
           </label>
-          <button id="btnClearEditor" class="btn btn-ghost btn-sm">Очистить</button>
+          <button id="btnExportToolbar" class="btn btn-ghost btn-sm" type="button" title="Скачать чистовик в Word (.docx), Markdown (.md) или .txt">Скачать</button>
+          <button id="btnClearEditor" class="btn btn-ghost btn-sm" type="button">Очистить</button>
         </div>
       </div>
       <div class="editor-wrap">
@@ -511,7 +515,11 @@
       </div>
       <div id="reportModalBody" class="modal-body"></div>
       <div class="modal-foot">
-        <button id="btnCopyReport" class="btn btn-primary btn-sm" type="button">Скопировать отчёт (Markdown)</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btnCopyReport" class="btn btn-primary btn-sm" type="button">Копировать</button>
+          <button class="btn btn-sm" data-report-dl="md" type="button">Скачать .md</button>
+          <button class="btn btn-sm" data-report-dl="txt" type="button">Скачать .txt</button>
+        </div>
         <button id="btnOkReport" class="btn btn-sm" type="button">Закрыть</button>
       </div>
     </div>
@@ -563,9 +571,34 @@
     </div>
   </div>
 
+
+  <!-- MODAL: EXPORT CLEAN MANUSCRIPT (Шаг 4.1) -->
+  <div id="exportModal" class="modal-backdrop">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-head">
+        <h2>Скачать чистовик</h2>
+        <button id="btnCloseExport" class="btn btn-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <label style="font-size:12px;font-weight:600;color:var(--text-secondary);">Название файла</label>
+          <input id="exportFileName" class="field-input" type="text" value="Камертон — чистовик" />
+        </div>
+        <p class="empty-note" style="margin:0;">Сохраняются текст и абзацы без подсветок и замечаний. Формат <b>Word (.docx)</b> собирается прямо в браузере без интернета.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;padding-top:4px;">
+          <button class="btn btn-primary" data-export-ext="docx" type="button">Word · .docx</button>
+          <button class="btn" data-export-ext="md" type="button">Markdown · .md</button>
+          <button class="btn" data-export-ext="txt" type="button">Текст · .txt</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Модули приложения (строгий порядок загрузки) -->
   <script src="js/dictionaries.js"></script>
   <script src="js/engine.js"></script>
+  <script src="js/manuscript.js"></script>
+  <script src="js/export.js"></script>
   <script src="js/ai.js"></script>
   <script src="js/stresstest.js"></script>
   <script src="js/ui.js"></script>
