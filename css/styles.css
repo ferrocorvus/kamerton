@@ -1766,3 +1766,127 @@ mark.hl-spelling {
   color: var(--ok-text);
   font-weight: 600;
 }
+
+
+/* ==========================================================================
+   STEP 3.3: SHEET EXPAND, COPY VARIANTS, DEPTH SWITCHER, FACT CHECK & SCENES
+   ========================================================================== */
+.bottom-sheet.expanded {
+  max-height: 94vh;
+  height: 92vh;
+}
+.bottom-sheet.expanded .field-textarea {
+  min-height: 180px;
+}
+
+.field-textarea.expanded-ta {
+  min-height: 210px;
+}
+
+.depth-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.depth-lbl {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.depth-seg {
+  display: inline-flex;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+.depth-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.depth-btn:hover { color: var(--text-primary); }
+.depth-btn.active {
+  background: var(--ai-soft);
+  color: var(--ai-accent);
+}
+
+.ai-var-item {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.ai-var-item .ai-var-btn {
+  flex: 1;
+  min-width: 0;
+}
+.ai-var-copy {
+  flex-shrink: 0;
+  width: 34px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.ai-var-copy:hover {
+  border-color: var(--ai-accent);
+  color: var(--ai-accent);
+  background: var(--ai-soft);
+}
+
+.fact-warn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 6px;
+  padding: 2px 7px;
+  margin-top: 3px;
+  width: fit-content;
+}
+
+.ai-var-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scene-audit-box {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(168, 85, 247, 0.3);
+  font-size: 12.2px;
+}
+.scene-audit-box summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ai-accent);
+  user-select: none;
+}
+.scene-audit-list {
+  margin: 6px 0 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-primary);
+}
