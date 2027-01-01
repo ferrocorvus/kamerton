@@ -333,7 +333,8 @@
     apiSavedBadges: $('apiSavedBadges'), apiTestStatus: $('apiTestStatus'), btnCloseApi: $('btnCloseApi'), btnCancelApi: $('btnCancelApi'),
     btnSaveApi: $('btnSaveApi'), btnTestApi: $('btnTestApi'), btnClearApi: $('btnClearApi'),
     helpModal: $('helpModal'), helpModesList: $('helpModesList'),
-    btnCloseHelp: $('btnCloseHelp'), btnOkHelp: $('btnOkHelp'), btnOpenStressFromHelp: $('btnOpenStressFromHelp'),
+    btnCloseHelp: $('btnCloseHelp'), btnOkHelp: $('btnOkHelp'), btnOpenStressFromHelp: $('btnOpenStressFromHelp'), helpModalTitle: $('helpModalTitle'),
+    btnDeleteBook: $('btnDeleteBook'), btnApplyRawJson: $('btnApplyRawJson'),
     stressModal: $('stressModal'), btnCloseStress: $('btnCloseStress'), btnOkStress: $('btnOkStress'),
     btnRunStressLocal: $('btnRunStressLocal'), btnRunStressLive: $('btnRunStressLive'), btnCancelStressLive: $('btnCancelStressLive'),
     stressProgress: $('stressProgress'), stressProgressText: $('stressProgressText'), stressProgressFill: $('stressProgressFill'),
@@ -350,6 +351,25 @@
     toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2600);
   }
 
+  // Режим отладки (?debug=1 в URL или тройной клик по заголовку Справки)
+  const K_DEBUG = 'kamerton_debug_v1';
+  function detectInitialDebug() {
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      if (qs.get('debug') === '1') { sessionStorage.setItem(K_DEBUG, '1'); return true; }
+      if (qs.get('debug') === '0') { sessionStorage.removeItem(K_DEBUG); return false; }
+      return sessionStorage.getItem(K_DEBUG) === '1';
+    } catch (e) {
+      return false;
+    }
+  }
+  state.debugMode = detectInitialDebug();
+  function applyDebugVisibility() {
+    document.querySelectorAll('[data-debug-only]').forEach(node => {
+      node.classList.toggle('hidden', !state.debugMode);
+    });
+  }
+
   function syncMenuLabels() {
     const pov = POV_MODES[state.opts.pov] || POV_MODES['3rd'];
     const mode = getMode();
@@ -363,7 +383,8 @@
     el.menuYoLabel.textContent = `Тотальная Ё-фикация: ${state.opts.yoStrict ? 'Вкл' : 'Выкл'}`;
     el.apiDot.classList.toggle('on', Boolean(state.api.key));
     const p = getPreset();
-    el.activePresetLabel.textContent = p.id === 'none' ? 'Глоссарий: Стандарт' : `Пресет: ${p.name}`;
+    const hasBible = Boolean(p.bible_doc && p.bible_doc.trim());
+    el.activePresetLabel.textContent = p.id === 'none' ? 'Книга: Стандарт' : `Книга: ${p.name}${hasBible ? ' · Библия' : ''}`;
     el.btnPresets.classList.toggle('active-preset', p.id !== 'none');
   }
 
@@ -458,7 +479,7 @@
             <strong>ИИ-аудит (${escapeHtml(state.deepAiVerdict.model || state.api.model)} · ${escapeHtml(state.deepAiVerdict.label)}):</strong>
             ${escapeHtml(state.deepAiVerdict.summary)}
             <span style="color:var(--text-muted);">(${state.deepAiVerdict.keptCount} зам.${state.deepAiVerdict.droppedCount ? ` · анти-галлюцинация отсеяла: ${state.deepAiVerdict.droppedCount}` : ''})</span>
-            <button type="button" class="link-btn js-copy-techlog" style="margin-left:8px;">Скопировать техлог ИИ</button>
+            ${state.debugMode ? `<button type="button" class="link-btn js-copy-techlog" style="margin-left:8px;">Скопировать техлог ИИ</button>` : ''}
             ${state.deepAiVerdict.sceneAudit && state.deepAiVerdict.sceneAudit.length ? `
               <details class="scene-audit-box">
                 <summary>Структурный аудит сцен (${state.deepAiVerdict.sceneAudit.length})</summary>
@@ -487,9 +508,9 @@
         return `<span class="lab-badge ${row.status}">Поправить</span>`;
       }
       if (row.penalty === 0) return `<span class="lab-badge ok">Норма</span>`;
-      if (row.status === 'minor') return `<span class="lab-badge minor">Заметки <b>−${row.penalty}</b></span>`;
+      if (row.status === 'minor') return `<span class="lab-badge minor" title="Влияние на индекс: −${row.penalty} б.">Заметки</span>`;
       const lbl = row.status === 'err' ? 'Критично' : 'Выше нормы';
-      return `<span class="lab-badge ${row.status}">${lbl} <b>−${row.penalty}</b></span>`;
+      return `<span class="lab-badge ${row.status}" title="Влияние на индекс: −${row.penalty} б.">${lbl}</span>`;
     };
 
     const displayRows = [...rows];
@@ -835,7 +856,8 @@
           </div>
           <textarea class="field-textarea repl-textarea js-repl-in" rows="${defRepl.length > 85 ? 4 : defRepl.length > 38 ? 3 : 2}" placeholder="Своя замена...">${escapeHtml(defRepl)}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
-            <button class="btn btn-primary btn-sm js-apply">Применить</button>
+            <button class="btn btn-primary btn-sm js-apply-next" title="Применить правку и сразу перейти к следующей находке">Применить и →</button>
+            <button class="btn btn-sm js-apply">Применить</button>
             <button class="btn btn-sm js-toggle-para">Весь абзац</button>
             <button class="btn btn-ghost btn-sm js-ignore">Игнорировать</button>
           </div>
@@ -948,6 +970,8 @@
         if (lbl) lbl.textContent = isExp ? 'Меньше' : 'Больше';
       });
     }
+    const appNext = box.querySelector('.js-apply-next');
+    if (appNext && replIn) appNext.addEventListener('click', () => applyReplacement(iss.start, iss.end, replIn.value.replace(/\n+/g, ' '), issSource, { advanceNext: true }));
     const app = box.querySelector('.js-apply');
     if (app && replIn) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, replIn.value.replace(/\n+/g, ' '), issSource));
     const tp = box.querySelector('.js-toggle-para'), pb = box.querySelector('.js-para-box');
@@ -1093,12 +1117,14 @@
     }
   }
 
-  function commitChanges(changes, source) {
+  function commitChanges(changes, source, options = {}) {
     if (!changes || !changes.edits.length) {
       showToast('Текст не изменился');
       return;
     }
     const sy = window.scrollY;
+    const advanceNext = Boolean(options.advanceNext);
+    const prevStart = typeof options.prevStart === 'number' ? options.prevStart : changes.edits[0].start;
     recordChanges(changes, source);
 
     // Аккуратно сдвигаем координаты оставшихся ИИ-находок (reanchor), не стирая их
@@ -1128,19 +1154,34 @@
     state.text = changes.text;
     state.selectedIssueId = null;
     state.variantCache.clear(); state.rejectedVariants.clear();
-    closeBottomSheet();
+    if (!advanceNext) closeBottomSheet();
     saveDraft(); updateLiveCounter(); runAnalysis(false);
+
+    if (advanceNext) {
+      const nextList = getFilteredIssues();
+      const nextIss = nextList.find(i => i.start >= prevStart) || nextList[0];
+      if (nextIss) {
+        selectIssue(nextIss.id, true, true);
+        showToast('Правка применена · следующая находка →');
+      } else {
+        closeBottomSheet(true);
+        window.scrollTo({ top: sy });
+        showToast('Правка применена · все находки в фильтре пройдены!');
+      }
+      return;
+    }
+
     window.scrollTo({ top: sy });
     showToast(source === 'auto'
       ? `Авточистка: исправлено ${changes.edits.length} (Ё, тире, кавычки, пробелы). Можно отменить.`
       : 'Правка применена');
   }
 
-  function applyReplacement(start, end, repl, source = 'manual') {
+  function applyReplacement(start, end, repl, source = 'manual', options = {}) {
     if (!state.analysis) return;
     const p = state.analysis.paragraphs.find(x => x.start <= start && x.end >= end);
     const changes = K.Manuscript.changeSet(el.sourceText.value, [{ start, end, replace: repl, paraDisplayNum: p ? p.displayNum : undefined }]);
-    commitChanges(changes, source);
+    commitChanges(changes, source, { ...options, prevStart: start });
   }
 
   function applyAutoFixTech() {
@@ -1181,16 +1222,51 @@
 
   function recordTypingDiff(nextText) {
     const oldText = state.text;
-    if (!state.session || nextText === oldText) return;
+    if (nextText === oldText) return;
     let start = 0, end = oldText.length, tail = nextText.length;
     while (start < end && start < tail && oldText[start] === nextText[start]) start++;
     while (end > start && tail > start && oldText[end - 1] === nextText[tail - 1]) { end--; tail--; }
     if (end === start && tail === start) return;
-    const changes = K.Manuscript.changeSet(oldText, [{ start, end, replace: nextText.slice(start, tail) }]);
-    recordChanges(changes, 'manual');
-    // Ручной ввод в редакторе сбрасывает устаревшие координаты Слоя 2
-    state.deepAiIssues = []; state.deepAiVerdict = null;
-    state.spellingIssues = []; state.spellingVerdict = null;
+
+    const beforeStr = oldText.slice(start, end);
+    const afterStr = nextText.slice(start, tail);
+    const paraMatch = state.analysis && state.analysis.paragraphs
+      ? state.analysis.paragraphs.find(x => x.start <= start && x.end >= end)
+      : null;
+    const changes = K.Manuscript.changeSet(oldText, [{
+      start,
+      end,
+      replace: afterStr,
+      paraDisplayNum: paraMatch ? paraMatch.displayNum : undefined
+    }]);
+    if (state.session) recordChanges(changes, 'manual');
+
+    // Если правка в Редакторе однострочная и локальная — аккуратно сдвигаем координаты Слоя 2 (reanchor)
+    const hasNewline = beforeStr.includes('\n') || afterStr.includes('\n');
+    const hugeRewrite = oldText.length > 0 && Math.max(beforeStr.length, afterStr.length) > oldText.length * 0.4;
+    if (!hasNewline && !hugeRewrite && K.Manuscript && state.analysis) {
+      state.spellingIssues = K.Manuscript.reanchor(state.spellingIssues, state.analysis.paragraphs, changes.edits);
+      state.deepAiIssues = K.Manuscript.reanchor(state.deepAiIssues, state.analysis.paragraphs, changes.edits);
+      if (state.spellingVerdict) {
+        state.spellingVerdict = {
+          ...state.spellingVerdict,
+          ...K.AI.computeSpellingVerdict(state.spellingIssues),
+          keptCount: state.spellingIssues.length
+        };
+      }
+      if (state.deepAiVerdict) {
+        state.deepAiVerdict = {
+          ...state.deepAiVerdict,
+          ...K.AI.computeAuditVerdict(state.deepAiIssues, state.analysis.stats.words),
+          keptCount: state.deepAiIssues.length
+        };
+      }
+    } else {
+      const hadAi = Boolean(state.deepAiVerdict || state.spellingVerdict);
+      state.deepAiIssues = []; state.deepAiVerdict = null;
+      state.spellingIssues = []; state.spellingVerdict = null;
+      if (hadAi) showToast('Абзацы изменены — результаты Слоя 2 сброшены, запустите повторно при необходимости');
+    }
   }
 
   function initSessionIfNeeded(analysis) {
@@ -1212,7 +1288,7 @@
 
   function runAnalysis(switchXray = true) {
     const currentVal = el.sourceText.value;
-    if (state.session && currentVal !== state.text) {
+    if (state.analysis && currentVal !== state.text) {
       recordTypingDiff(currentVal);
     }
     state.text = currentVal;
@@ -1235,7 +1311,7 @@
       el.tabEditor.classList.add('active'); el.tabXray.classList.remove('active');
       el.viewEditor.classList.remove('hidden'); el.viewXray.classList.add('hidden');
     } else {
-      if (!state.analysis) runAnalysis(false);
+      if (!state.analysis || el.sourceText.value !== state.text) runAnalysis(false);
       el.tabXray.classList.add('active'); el.tabEditor.classList.remove('active');
       el.viewXray.classList.remove('hidden'); el.viewEditor.classList.add('hidden');
       requestAnimationFrame(renderRhythmChart);
@@ -1305,18 +1381,27 @@
     selectIssue(list[idx === -1 ? 0 : (idx + dir + list.length) % list.length].id, true, true);
   }
 
-  // Presets modal
-  function renderPresetsModal() {
+  // Book Bible / Presets modal (визуальный конструктор js/books.js)
+  function renderPresetsModal(selectedBook) {
     el.chkShowPersonal.checked = state.showPersonalPresets;
     const visible = state.presets.filter(p => !p.personal || state.showPersonalPresets);
-    el.presetGrid.innerHTML = visible.map(p => `
-      <button class="preset-card${p.id === state.activePresetId ? ' active' : ''}" data-pid="${escapeHtml(p.id)}">
-        <span class="preset-card-title">${escapeHtml(p.name)}</span>
-        <span class="preset-card-sub">${escapeHtml(p.subtitle || (p.personal ? 'Личный пресет' : 'Пользовательский глоссарий'))}</span>
-      </button>
-    `).join('');
-    el.presetJsonArea.value = JSON.stringify(getPreset(), null, 2);
-    el.presetJsonErr.classList.add('hidden');
+    const activeBook = selectedBook || getPreset();
+    el.presetGrid.innerHTML = visible.map(p => {
+      const hasDoc = Boolean(p.bible_doc && p.bible_doc.trim());
+      return `
+        <button type="button" class="preset-card${p.id === activeBook.id ? ' active' : ''}" data-pid="${escapeHtml(p.id)}">
+          <span class="preset-card-title">${escapeHtml(p.name)}</span>
+          <span class="preset-card-sub">${escapeHtml(p.subtitle || (p.personal ? 'Личный пресет' : 'Моя книга'))}</span>
+          ${hasDoc ? `<span class="preset-card-badge">Библия .txt/.md ✓</span>` : ''}
+        </button>
+      `;
+    }).join('');
+    if (K.Books) {
+      K.Books.fill(activeBook, state.presets);
+    } else {
+      el.presetJsonArea.value = JSON.stringify(activeBook, null, 2);
+      el.presetJsonErr.classList.add('hidden');
+    }
   }
 
   function openPresetsModal() { el.menuPopover.classList.remove('open'); renderPresetsModal(); el.presetsModal.classList.add('open'); }
@@ -2012,21 +2097,21 @@
   el.btnSheetPrev.addEventListener('click', () => stepIssue(-1));
   el.btnSheetNext.addEventListener('click', () => stepIssue(1));
 
-  // Presets modal events
+  // Book Bible / Presets modal events
+  if (K.Books) K.Books.init({ onToast: showToast });
   el.btnClosePresets.addEventListener('click', closePresetsModal);
   el.btnCancelPresets.addEventListener('click', closePresetsModal);
   el.presetsModal.addEventListener('click', (e) => { if (e.target === el.presetsModal) closePresetsModal(); });
   el.presetGrid.addEventListener('click', (e) => {
     const card = e.target.closest('[data-pid]'); if (!card) return;
-    state.activePresetId = card.dataset.pid;
-    state.deepAiIssues = []; state.deepAiVerdict = null;
-    const pr = getPreset();
-    if (pr.recommendedMode && MODES[pr.recommendedMode]) {
-      state.modeId = pr.recommendedMode;
-      el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
+    const found = state.presets.find(p => p.id === card.dataset.pid);
+    if (!found) return;
+    if (K.Books) {
+      K.Books.fill(found, state.presets);
+    } else {
+      state.activePresetId = found.id;
+      saveOpts(); syncMenuLabels(); renderPresetsModal();
     }
-    saveOpts(); syncMenuLabels(); renderPresetsModal();
-    if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
   });
   el.chkShowPersonal.addEventListener('change', () => {
     state.showPersonalPresets = el.chkShowPersonal.checked;
@@ -2035,51 +2120,113 @@
     if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
   });
   el.btnNewPreset.addEventListener('click', () => {
-    el.presetJsonArea.value = JSON.stringify({
-      id: 'custom-' + Date.now().toString().slice(-4),
-      name: 'Мой новый глоссарий',
-      subtitle: 'Пользовательский пресет',
-      personal: false,
-      style_hint: 'Описание стиля книги для ИИ',
-      whitelist_names: ['Имя1', 'Имя2'],
-      glossary_forbidden: [{ find: 'Неверно', suggest: 'Правильно', level: 'error', replace: 'Правильно' }],
-      narration_only_forbidden: [],
-      dialogue_notes: [],
-      donor_code_overuse: { max_per_chapter: 2, words: [] }
-    }, null, 2);
+    if (K.Books) K.Books.create(state.presets);
   });
+  if (el.btnDeleteBook) {
+    el.btnDeleteBook.addEventListener('click', () => {
+      const cur = K.Books && K.Books.selected ? K.Books.selected() : null;
+      if (!cur || cur.id === 'none') return;
+      if (!confirm(`Удалить книгу «${cur.name}»?`)) return;
+      state.presets = state.presets.filter(p => p.id !== cur.id);
+      if (state.activePresetId === cur.id) state.activePresetId = 'none';
+      try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
+      saveOpts(); syncMenuLabels(); renderPresetsModal();
+      if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
+      showToast(`Книга «${cur.name}» удалена`);
+    });
+  }
   el.btnSavePreset.addEventListener('click', () => {
     try {
-      const parsed = JSON.parse(el.presetJsonArea.value);
-      if (!parsed.id || !parsed.name) throw new Error('Обязательны поля "id" и "name".');
-      const idx = state.presets.findIndex(p => p.id === parsed.id);
-      if (idx >= 0) state.presets[idx] = parsed; else state.presets.push(parsed);
+      const parsed = K.Books ? K.Books.read() : JSON.parse(el.presetJsonArea.value);
+      if (!parsed.id || !parsed.name) throw new Error('Обязательны название и идентификатор книги.');
+      const changedBook = state.activePresetId !== parsed.id;
+      if (parsed.id !== 'none') {
+        const idx = state.presets.findIndex(p => p.id === parsed.id);
+        if (idx >= 0) state.presets[idx] = parsed; else state.presets.push(parsed);
+        try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
+      }
       state.activePresetId = parsed.id;
-      try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
+      if (changedBook) { state.deepAiIssues = []; state.deepAiVerdict = null; }
+      if (parsed.recommendedMode && MODES[parsed.recommendedMode]) {
+        state.modeId = parsed.recommendedMode;
+        el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
+      }
       saveOpts(); syncMenuLabels(); closePresetsModal();
       if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
-      showToast(`Пресет «${parsed.name}» сохранён`);
+      showToast(parsed.id === 'none' ? 'Включён режим «Стандарт»' : `Книга «${parsed.name}» сохранена и применена`);
     } catch (err) {
-      el.presetJsonErr.textContent = 'Ошибка JSON: ' + err.message;
+      el.presetJsonErr.textContent = err.message;
       el.presetJsonErr.classList.remove('hidden');
     }
   });
+  if (el.btnApplyRawJson) {
+    el.btnApplyRawJson.addEventListener('click', () => {
+      try {
+        const parsed = K.Books ? K.Books.normalize(JSON.parse(el.presetJsonArea.value)) : JSON.parse(el.presetJsonArea.value);
+        if (K.Books) K.Books.fill(parsed, state.presets);
+        el.presetJsonErr.classList.add('hidden');
+        showToast('JSON загружен в форму — нажмите «Сохранить и применить»');
+      } catch (err) {
+        el.presetJsonErr.textContent = 'Ошибка JSON: ' + err.message;
+        el.presetJsonErr.classList.remove('hidden');
+      }
+    });
+  }
   el.btnExportPreset.addEventListener('click', () => {
-    const b = new Blob([el.presetJsonArea.value], { type: 'application/json;charset=utf-8' });
-    const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = `${getPreset().id}.json`; a.click(); URL.revokeObjectURL(u);
+    try {
+      const snap = K.Books ? K.Books.read(true) : getPreset();
+      const b = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json;charset=utf-8' });
+      const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = `${snap.id || 'book'}.json`; a.click(); URL.revokeObjectURL(u);
+    } catch (err) {
+      showToast('Не удалось экспортировать: ' + err.message);
+    }
   });
   el.importPresetInput.addEventListener('change', (e) => {
     const f = e.target.files[0]; if (!f) return;
-    f.text().then(t => { el.presetJsonArea.value = t; el.presetJsonErr.classList.add('hidden'); });
+    f.text().then(t => {
+      try {
+        const parsed = K.Books ? K.Books.normalize(JSON.parse(t)) : JSON.parse(t);
+        if (K.Books) K.Books.fill(parsed, state.presets);
+        el.presetJsonArea.value = JSON.stringify(parsed, null, 2);
+        el.presetJsonErr.classList.add('hidden');
+        showToast(`Импортирована книга «${parsed.name}» — нажмите «Сохранить и применить»`);
+      } catch (err) {
+        el.presetJsonErr.textContent = 'Ошибка импорта JSON: ' + err.message;
+        el.presetJsonErr.classList.remove('hidden');
+      }
+    });
     e.target.value = '';
   });
   el.btnResetPresets.addEventListener('click', () => {
+    if (!confirm('Восстановить базовые пресеты? Пользовательские правки встроенных книг будут сброшены.')) return;
     state.presets = JSON.parse(JSON.stringify(DEFAULT_PRESETS));
     state.activePresetId = 'none';
     try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
     saveOpts(); syncMenuLabels(); renderPresetsModal();
     showToast('Базовые пресеты восстановлены');
   });
+
+  // Тройной клик по заголовку Справки включает/выключает режим отладки (Стенд и Техлог)
+  if (el.helpModalTitle) {
+    let helpTapCount = 0;
+    let helpTapTimer = null;
+    el.helpModalTitle.addEventListener('click', () => {
+      helpTapCount++;
+      clearTimeout(helpTapTimer);
+      helpTapTimer = setTimeout(() => { helpTapCount = 0; }, 1100);
+      if (helpTapCount >= 3) {
+        helpTapCount = 0;
+        state.debugMode = !state.debugMode;
+        try {
+          if (state.debugMode) sessionStorage.setItem(K_DEBUG, '1');
+          else sessionStorage.removeItem(K_DEBUG);
+        } catch (e) {}
+        applyDebugVisibility();
+        if (state.analysis) renderDashboard();
+        showToast(state.debugMode ? 'Режим отладки включён (Стенд и Техлог доступны)' : 'Режим отладки выключен');
+      }
+    });
+  }
 
   // API Modal events
   el.btnApiModal.addEventListener('click', openApiModal);
@@ -2207,6 +2354,7 @@
   }
 
   el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
+  applyDebugVisibility();
   syncMenuLabels();
   updateLiveCounter();
 

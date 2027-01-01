@@ -254,6 +254,27 @@
   }
 
   /* --------------------------------------------------------------------------
+     Защита от урезания авторских деталей (>35% короче оригинала)
+     -------------------------------------------------------------------------- */
+  function checkLengthShrink(origText, newText) {
+    const orig = String(origText || '').trim();
+    const next = String(newText || '').trim();
+    if (!orig || !next) return { shrunk: false, pct: 0, warning: '' };
+    const origWords = countWordsConsistent(orig);
+    if (orig.length < 40 && origWords < 6) return { shrunk: false, pct: 0, warning: '' };
+    const ratio = (orig.length - next.length) / orig.length;
+    if (ratio > 0.35) {
+      const pct = Math.round(ratio * 100);
+      return {
+        shrunk: true,
+        pct,
+        warning: `Замена короче оригинала на ${pct}% — проверьте, не выкинуты ли авторские детали`
+      };
+    }
+    return { shrunk: false, pct: 0, warning: '' };
+  }
+
+  /* --------------------------------------------------------------------------
      Анти-галлюцинационный JS-фильтр находок ИИ-аудита
      -------------------------------------------------------------------------- */
   const TAUTOLOGY_SIGNAL_RE = /(тавтолог|повтор|дублир|дважды\s+употреб|однокорен|слишком\s+часто\s+встреч)/i;
@@ -371,6 +392,10 @@
 
       const severity = raw.severity === 'error' ? 'error' : 'warn';
       const factCheck = replaceVal ? checkFactPreservation(hit.matchedQuote, replaceVal) : { ok: true, missing: [] };
+      const shrinkCheck = replaceVal ? checkLengthShrink(hit.matchedQuote, replaceVal) : { shrunk: false, pct: 0, warning: '' };
+      const warnParts = [];
+      if (!factCheck.ok) warnParts.push(`Проверьте факты: пропало ${factCheck.missing.join(', ')}`);
+      if (shrinkCheck.shrunk) warnParts.push(shrinkCheck.warning);
 
       kept.push({
         quote: hit.matchedQuote,
@@ -384,7 +409,8 @@
         reason: reason || 'Смысловое замечание ИИ-аудита.',
         suggest: raw.suggest ? String(raw.suggest).trim() : 'Рекомендация ИИ-аудита.',
         replace: replaceVal || undefined,
-        factWarning: factCheck.ok ? '' : `Проверьте факты: пропало ${factCheck.missing.join(', ')}`
+        shrinkPct: shrinkCheck.pct || 0,
+        factWarning: warnParts.join(' · ')
       });
     }
 
@@ -572,10 +598,32 @@
     return '\nПРАВИЛО МАТА: не цензурь и не сглаживай авторскую лексику и мат.';
   }
 
-  function buildVoiceSampleBlock(api) {
+  function buildVoiceSampleBlock(api, preset) {
+    const parts = [];
     const vs = api && api.voiceSample ? String(api.voiceSample).trim() : '';
-    if (!vs) return '';
-    return `\nОБРАЗЕЦ ГОЛОСА АВТОРА («Под мой голос» — ориентируйся на этот ритм, интонацию и лексику, НЕ копируй сюжет отсюда):\n"""\n${vs.slice(0, 1800)}\n"""\n`;
+    const bv = preset && preset.voice ? String(preset.voice).trim() : '';
+    if (bv) parts.push(`Голос этой книги:\n"""\n${bv.slice(0, 1400)}\n"""`);
+    if (vs) parts.push(`Общий образец автора («Под мой голос»):\n"""\n${vs.slice(0, 1600)}\n"""`);
+    if (!parts.length) return '';
+    return `\nОБРАЗЕЦ ГОЛОСА (ориентируйся на этот ритм, интонацию и лексику, НЕ копируй сюжет отсюда):\n${parts.join('\n')}\n`;
+  }
+
+  function buildBookBibleBlock(preset, options = {}) {
+    if (!preset || preset.id === 'none') return '';
+    const maxDocChars = typeof options.maxDocChars === 'number' ? options.maxDocChars : 22000;
+    const compact = Boolean(options.compact);
+    const lines = [];
+    if (preset.name) lines.push(`Книга / проект: ${preset.name}`);
+    if (preset.style_hint) lines.push(`Стиль и лор: ${preset.style_hint}`);
+    if (preset.address) lines.push(`Обращения, «ты/вы» и речь героев: ${preset.address}`);
+    if (preset.world) lines.push(`Правила мира и локализации: ${preset.world}`);
+    if (options.includeDoc !== false && preset.bible_doc && K.Books && K.Books.compileBibleForAi) {
+      const compiled = K.Books.compileBibleForAi(preset, maxDocChars, compact);
+      if (compiled) {
+        lines.push(`БИБЛИЯ ПРОЕКТА (ФАКТЫ, ПЕРСОНАЖИ, РЕКВИЗИТ — СТРОГО СВЕРЯЙСЯ, НЕ ПРОТИВОРЕЧЬ):\n"""\n${compiled}\n"""`);
+      }
+    }
+    return lines.length ? '\n' + lines.join('\n') + '\n' : '';
   }
 
   const DEPTH_PROMPTS = {
@@ -682,7 +730,8 @@
     const activeDepth = DEPTH_PROMPTS[depth] ? depth : 'standard';
     const povRules = buildPovRulesBlock(opts);
     const profRules = buildProfanityRulesBlock(opts);
-    const voiceBlock = buildVoiceSampleBlock(api);
+    const voiceBlock = buildVoiceSampleBlock(api, preset);
+    const bibleBlock = buildBookBibleBlock(preset, { maxDocChars: 6000, compact: true, includeDoc: true });
 
     const excludeList = Array.isArray(excludeVariants) && excludeVariants.length
       ? `\nНЕ повторяй и НЕ перефразируй близко уже показанные варианты:\n${excludeVariants.slice(-6).map((x, i) => `${i + 1}. «${x}»`).join('\n')}\n`
@@ -690,8 +739,7 @@
 
     const prompt = `Ты — опытный литературный редактор живой русской прозы. Твоя задача — починить конкретную шероховатость, НЕ ломая голос автора.
 Режим: ${mode.name}. ${mode.aiHint}
-${preset.style_hint ? 'Пресет: ' + preset.style_hint : ''}
-${api.style ? 'Доп. стиль: ' + api.style : ''}
+${bibleBlock}${api.style ? 'Доп. стиль: ' + api.style : ''}
 Повествование: ${opts.pov === '1st' ? '1-е лицо' : '3-е лицо'}. ${opts.yoStrict ? 'Используй букву «ё».' : ''}
 ${DEPTH_PROMPTS[activeDepth]}${povRules}${profRules}${voiceBlock}
 
@@ -706,7 +754,8 @@ ${pObj ? pObj.text : iss.text}
 ЗАПРЕТЫ (КРИТИЧНО):
 - ЗАПРЕЩЕНО придумывать вычурные нейро-метафоры («плохо срежиссированный сон», «передоз снотворного», «статист», «в воздухе повисло» и т. п.).
 - ЗАПРЕЩЕНО скатываться в дешёвый уличный жаргон («отфутболил», «слился», «кинул»), если такого сленга нет в самой сцене.
-- Сохраняй ВСЕ факты, имена, числа, названия и градус эмоций автора.
+- Сохраняй ВСЕ факты, имена, числа, названия, сюжетные уточнения и градус эмоций автора.
+- НЕ выкидывай авторские детали и действия ради краткости (даже в варианте «Короче и суше» убирай только словесную воду, не обрезая смысл).
 
 Предложи ровно 3 точных варианта в строго разных ролях:
 1. «Точечно» — минимальная правка, максимально близкая к словам автора${whole ? ' (весь абзац, isFullPara: true)' : ' (замена только фрагмента, isFullPara: false)'}.
@@ -732,11 +781,15 @@ ${whole
       .map(v => {
         const compareOrig = v.isFullPara && pObj ? pObj.text : baselineOrig;
         const fc = checkFactPreservation(compareOrig, v.text);
+        const sc = checkLengthShrink(compareOrig, v.text);
+        const warns = [];
+        if (!fc.ok) warns.push(`Проверьте факты: пропало ${fc.missing.join(', ')}`);
+        if (sc.shrunk) warns.push(sc.warning);
         return {
           text: String(v.text).trim(),
           note: v.note ? String(v.note).trim() : '',
           isFullPara: Boolean(v.isFullPara),
-          factWarning: fc.ok ? '' : `Проверьте факты: пропало ${fc.missing.join(', ')}`
+          factWarning: warns.join(' · ')
         };
       });
 
@@ -804,7 +857,7 @@ ${whole
 
       const prompt = `Ты — строгий академический корректор русского языка (правила Розенталя и Лопатина).
 ТВОЯ ЕДИНСТВЕННАЯ ЗАДАЧА — находить ОБЪЕКТИВНЫЕ ошибки грамотности, НЕ меняя авторский стиль.
-${preset && preset.whitelist_names && preset.whitelist_names.length ? 'Разрешённые имена и термины книги (НЕ считать опечатками): ' + preset.whitelist_names.join(', ') + '.\n' : ''}
+${preset && preset.whitelist_names && preset.whitelist_names.length ? 'Разрешённые имена и термины книги (НЕ считать опечатками): ' + preset.whitelist_names.join(', ') + '.\n' : ''}${preset && preset.address ? 'Уточнения по именам и обращениям книги: ' + preset.address.slice(0, 450) + '\n' : ''}
 ${prevTail ? 'КОНТЕКСТ ИЗ ПРЕДЫДУЩЕЙ ЧАСТИ (ТОЛЬКО ДЛЯ СПРАВКИ ПО ВРЕМЕНИ ГЛАГОЛОВ, НЕ ПРАВИТЬ):\n' + prevTail + '\n\n' : ''}
 ИЩИ ТОЛЬКО 4 КАТЕГОРИИ ОШИБОК:
 1. "ortho" — орфография и опечатки (н/нн, слитно/раздельно/дефис, безударные, опечатки, явная путаница паронимов — помни: ОДЕТЬ кого-то [«одеть тебя» — верно!], НАДЕТЬ что-то [«надеть куртку»]).
@@ -901,7 +954,8 @@ ${chunkText}`;
 
     const povRules = buildPovRulesBlock(opts);
     const profRules = buildProfanityRulesBlock(opts);
-    const voiceBlock = buildVoiceSampleBlock(api);
+    const voiceBlock = buildVoiceSampleBlock(api, preset);
+    const bibleBlock = buildBookBibleBlock(preset, { maxDocChars: 22000, compact: false, includeDoc: true });
     const AUDIT_TEMP = 0.0;
     const startedAt = Date.now();
 
@@ -945,18 +999,18 @@ ${chunkText}`;
       const prompt = `Ты — строгий, но бережный литературный редактор и бета-ридер для русскоязычных текстов.
 Режим: ${mode.name}. ${mode.aiHint}
 Повествование: ${opts && opts.pov === '1st' ? '1-е лицо («я»)' : '3-е лицо («он / она»)'}.
-${preset.style_hint ? 'Пресет / лор: ' + preset.style_hint : ''}
-${api.style ? 'Доп. стиль: ' + api.style : ''}${povRules}${profRules}${voiceBlock}
+${bibleBlock}${api.style ? 'Доп. стиль: ' + api.style : ''}${povRules}${profRules}${voiceBlock}
 
 ${prevTail ? 'КОНТЕКСТ ИЗ ПРЕДЫДУЩЕЙ ЧАСТИ (ТОЛЬКО ДЛЯ СПРАВКИ, НЕ ПРАВИТЬ):\n' + prevTail + '\n\n' : ''}Прочитай ${chunks.length === 1 ? 'всю главу целиком' : `часть ${i + 1} из ${chunks.length}`} с учётом общего сюжета и мотивов героев.
 
 ЖЁСТКИЕ ПРАВИЛА (НАРУШЕНИЕ = БРАК):
-1. НЕ ВЫДУМЫВАЙ СЮЖЕТНЫЕ ФАКТЫ! Опирайся только на то, что прямо написано в тексте.
+1. НЕ ВЫДУМЫВАЙ СЮЖЕТНЫЕ ФАКТЫ! Опирайся только на то, что прямо написано в тексте (и в Библии проекта, если она передана выше).
 2. НЕ ВЫДУМЫВАЙ ОШИБКИ РАДИ ГАЛОЧКИ! Если глава звучит живо и чисто — верни пустой массив "issues": [] и "scene_audit": [].
 3. НЕ ЦЕНЗУРЬ и не сглаживай 18+/чувственные/жёсткие сцены и характерный сленг героев.
 4. ТАВТОЛОГИЯ И ПОВТОРЫ: для kind: "tautology" ОБЯЗАТЕЛЬНО укажи "target_word" — конкретное слово/фразу, реально повторяющуюся минимум 2 раза рядом.
 5. Поле "quote" обязано быть ТОЧНОЙ ДОСЛОВНОЙ цитатой из текста (10–180 символов), без пересказа и без сокращений через «...».
-6. Оценивай 2 уровня (без числовых процентов):
+6. НЕ УРЕЗАЙ АВТОРСКИЕ ДЕТАЛИ В "replace"! Предлагая замену, ОБЯЗАТЕЛЬНО сохраняй все сюжетные уточнения, действия, ощущения, названия и оттенки смысла из исходной "quote". ЗАПРЕЩЕНО сокращать предложение, выкидывая подробности ради сухости.
+7. Оценивай 2 уровня (без числовых процентов):
    Уровень А — "issues" (до 12 самых важных точечных замечаний на часть):
    - "calque": скрытая английская калька, неестественный порядок слов (SVO), неверно переведённые реалии/идиомы;
    - "ai_gloss": «нейросетевой душок», глянцевая гладкость, шаблонные образы;
@@ -1082,7 +1136,9 @@ ${chunkText}`;
         profanityMode: opts ? opts.profanityMode : 'star',
         yoStrict: opts ? Boolean(opts.yoStrict) : true,
         editDepth: opts ? (opts.editDepth || 'standard') : 'standard',
-        hasVoiceSample: Boolean(api && api.voiceSample && api.voiceSample.trim()),
+        hasVoiceSample: Boolean((api && api.voiceSample && api.voiceSample.trim()) || (preset && preset.voice && preset.voice.trim())),
+        hasBookBibleDoc: Boolean(preset && preset.bible_doc && preset.bible_doc.trim()),
+        bookBibleChars: (preset && preset.bible_doc && K.Books && K.Books.compileBibleForAi) ? K.Books.compileBibleForAi(preset, 22000, false).length : 0,
         provider: api ? api.provider : 'none',
         model: api ? api.model : 'none'
       },
@@ -1162,6 +1218,8 @@ ${chunkText}`;
     verifyAndFilterAuditIssues,
     verifyAndFilterSpellingIssues,
     checkFactPreservation,
+    checkLengthShrink,
+    buildBookBibleBlock,
     findQuoteInChunk,
     normalizeWithMap,
     computeAuditVerdict,
