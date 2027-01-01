@@ -151,12 +151,40 @@
       });
     };
 
-    const mainBody = bodies.find(b => (b.getAttribute('name') || '').toLowerCase() !== 'notes') || bodies[0];
-    walkContainer(mainBody);
-    const notesBody = bodies.find(b => (b.getAttribute('name') || '').toLowerCase() === 'notes');
-    if (notesBody) {
+    const isNotes = b => ['notes', 'comments'].includes((b.getAttribute('name') || '').toLowerCase());
+    const noteLines = [];
+    const ids = new Map();
+    for (const notes of bodies.filter(isNotes)) {
+      const sections = Array.from(notes.querySelectorAll('section')).filter(n => !n.querySelector('section'));
+      if (!sections.length) sections.push(notes);
+      for (const section of sections) {
+        const label = section.querySelector('title')?.textContent.trim() || '';
+        const number = label.match(/^\D*(\d+)\D*$/)?.[1] || String(noteLines.length + 1);
+        const content = Array.from(section.querySelectorAll('p, v'))
+          .filter(n => !n.closest('title'))
+          .map(n => n.textContent.trim())
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!content) continue;
+        if (section.id) ids.set('#' + section.id, number);
+        const title = label && !/^\D*\d+\D*$/.test(label) ? label + ' ' : '';
+        noteLines.push(`[${number}] ${title}${content}`);
+      }
+    }
+    const mainBodies = bodies.filter(b => !isNotes(b));
+    for (const body of (mainBodies.length ? mainBodies : [bodies[0]])) {
+      for (const a of body.querySelectorAll('a')) {
+        // Фикс для HTML-фолбэка: в text/html атрибут l:href не разбивается по namespace
+        const hrefAttr = Array.from(a.attributes).find(attr => attr.localName === 'href' || attr.name.toLowerCase().endsWith(':href'));
+        const href = hrefAttr ? hrefAttr.value : '';
+        if (ids.has(href)) a.textContent = '[' + ids.get(href) + ']';
+      }
+      walkContainer(body);
+    }
+    if (noteLines.length) {
       lines.push('---');
-      walkContainer(notesBody);
+      lines.push(...noteLines);
     }
     const result = lines.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
     return result || xmlText;
@@ -176,7 +204,7 @@
     const cdCount = view.getUint16(eocd + 10, true);
     const dec = new TextDecoder('utf-8');
     let ptr = cdOffset;
-    let docXmlBytes = null;
+    const parts = new Map();
 
     for (let i = 0; i < cdCount; i++) {
       if (view.getUint32(ptr, true) !== 0x02014b50) break;
@@ -189,7 +217,8 @@
       const name = dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
       ptr += 46 + nameLen + extraLen + commentLen;
 
-      if (name === 'word/document.xml') {
+      if (['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml'].includes(name)) {
+        let docXmlBytes;
         const lNameLen = view.getUint16(localOffset + 26, true);
         const lExtraLen = view.getUint16(localOffset + 28, true);
         const dataStart = localOffset + 30 + lNameLen + lExtraLen;
@@ -197,29 +226,53 @@
         if (compMethod === 0) {
           docXmlBytes = compressed;
         } else if (compMethod === 8 && typeof DecompressionStream !== 'undefined') {
-          const ds = new DecompressionStream('deflate-raw');
-          const writer = ds.writable.getWriter();
-          writer.write(compressed);
-          writer.close();
-          docXmlBytes = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+          const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+          docXmlBytes = new Uint8Array(await new Response(stream).arrayBuffer());
         } else {
           throw new Error('Ваш браузер не поддерживает распаковку этого .docx — сохраните файл как .txt');
         }
-        break;
+        const doc = new DOMParser().parseFromString(dec.decode(docXmlBytes), 'application/xml');
+        if (doc.querySelector('parsererror')) throw new Error('Повреждён документ Word');
+        parts.set(name, doc);
       }
     }
-    if (!docXmlBytes) throw new Error('Внутри .docx не найден текст (word/document.xml)');
-    const xmlStr = dec.decode(docXmlBytes);
-    const xmlDoc = new DOMParser().parseFromString(xmlStr, 'application/xml');
+    const xmlDoc = parts.get('word/document.xml');
+    if (!xmlDoc) throw new Error('Внутри .docx не найден текст (word/document.xml)');
+    const getId = element => element.getAttributeNS(element.namespaceURI, 'id') || element.getAttribute('w:id') || element.getAttribute('id');
+    const definitions = new Map();
+    const references = new Map();
+    for (const kind of ['footnote', 'endnote']) {
+      const doc = parts.get(`word/${kind}s.xml`);
+      if (!doc) continue;
+      for (const item of doc.getElementsByTagNameNS('*', kind)) {
+        const body = Array.from(item.getElementsByTagNameNS('*', 'p'), para =>
+          Array.from(para.getElementsByTagNameNS('*', 't'), t => t.textContent).join('')
+        ).join(' ').trim();
+        if (body) definitions.set(kind + getId(item), body);
+      }
+    }
     const paras = [];
     const pNodes = xmlDoc.getElementsByTagNameNS('*', 'p');
     for (let i = 0; i < pNodes.length; i++) {
-      const tNodes = pNodes[i].getElementsByTagNameNS('*', 't');
       let line = '';
-      for (let j = 0; j < tNodes.length; j++) line += tNodes[j].textContent || '';
+      for (const node of pNodes[i].getElementsByTagNameNS('*', '*')) {
+        if (node.localName === 't') line += node.textContent || '';
+        else if (node.localName === 'tab') line += '\t';
+        else if (node.localName === 'br' || node.localName === 'cr') line += '\n';
+        else if (node.localName === 'footnoteReference' || node.localName === 'endnoteReference') {
+          const key = node.localName.replace('Reference', '') + getId(node);
+          if (!references.has(key)) references.set(key, references.size + 1);
+          line += `[${references.get(key)}]`;
+        }
+      }
       paras.push(line);
     }
-    return paras.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const notes = [];
+    for (const [key, index] of references) {
+      if (definitions.has(key)) notes.push(`[${index}] ${definitions.get(key)}`);
+    }
+    if (notes.length) paras.push('---', ...notes);
+    return paras.join('\n');
   }
 
   /* ==========================================================================
@@ -1174,6 +1227,19 @@
         }
       }
 
+      // Лишние двойные пробелы внутри строки (не трогаем таблицы и Markdown-переносы в конце)
+      if (!/[|\t]/.test(text)) {
+        for (const spaces of text.matchAll(/(?<=\S) {2,}(?=\S)/g)) {
+          const next = text[spaces.index + spaces[0].length];
+          const replacement = /[,;.!?]/.test(next) ? '' : ' ';
+          addIssue({
+            category: 'tech', severity: 'warn', autoFix: true, shortTitle: 'Лишние пробелы',
+            start: base + spaces.index, end: base + spaces.index + spaces[0].length, paraIdx: p.index,
+            text: spaces[0], reason: 'Внутри строки несколько пробелов подряд.', suggest: 'Убрать лишние пробелы.',
+            replace: replacement, chips: [replacement || 'убрать']
+          });
+        }
+      }
       const bd = text.match(/^(\s*)([-–])(\s+)/);
       if (bd) {
         const dS = bd[1].length;
@@ -1382,26 +1448,19 @@
       }
     }
 
-    // Merge Layer 2 Deep AI Issues (точная привязка к абзацу + откат к поиску по тексту после правок)
+    // Merge Layer 2 Deep AI Issues (строгая привязка по localStart/localEnd — работает в паре с Manuscript.reanchor)
     if (Array.isArray(deepAiIssues)) {
       for (const d of deepAiIssues) {
         if (!d || !d.quote) continue;
-        let p = null;
+        const p = paragraphs[d.paraIndex];
         let idx = -1;
-        if (typeof d.paraIndex === 'number' && paragraphs[d.paraIndex]) {
-          const cand = paragraphs[d.paraIndex];
-          const relPos = cand.text.indexOf(d.quote);
-          if (relPos !== -1) {
-            p = cand;
-            idx = cand.start + relPos;
-          }
+        if (p && typeof d.localStart === 'number' && typeof d.localEnd === 'number' && p.text.slice(d.localStart, d.localEnd) === d.quote) {
+          idx = p.start + d.localStart;
+        } else if (p && typeof d.localStart !== 'number') {
+          const relPos = p.text.indexOf(d.quote);
+          if (relPos !== -1) idx = p.start + relPos;
         }
-        if (idx === -1) {
-          idx = fullText.indexOf(d.quote);
-          if (idx === -1) continue;
-          p = paragraphs.find(x => idx >= x.start && idx <= x.end);
-          if (!p) continue;
-        }
+        if (idx === -1 || !p) continue;
         addIssue({
           category: 'ai_deep',
           severity: d.severity || 'warn',
@@ -1429,22 +1488,15 @@
       };
       for (const s of spellingIssues) {
         if (!s || !s.quote) continue;
-        let p = null;
+        const p = paragraphs[s.paraIndex];
         let idx = -1;
-        if (typeof s.paraIndex === 'number' && paragraphs[s.paraIndex]) {
-          const cand = paragraphs[s.paraIndex];
-          const relPos = cand.text.indexOf(s.quote);
-          if (relPos !== -1) {
-            p = cand;
-            idx = cand.start + relPos;
-          }
+        if (p && typeof s.localStart === 'number' && typeof s.localEnd === 'number' && p.text.slice(s.localStart, s.localEnd) === s.quote) {
+          idx = p.start + s.localStart;
+        } else if (p && typeof s.localStart !== 'number') {
+          const relPos = p.text.indexOf(s.quote);
+          if (relPos !== -1) idx = p.start + relPos;
         }
-        if (idx === -1) {
-          idx = fullText.indexOf(s.quote);
-          if (idx === -1) continue;
-          p = paragraphs.find(x => idx >= x.start && idx <= x.end);
-          if (!p) continue;
-        }
+        if (idx === -1 || !p) continue;
         const kindLabel = SPELL_KIND_LABELS[s.kind] || 'Правописание';
         addIssue({
           category: 'spelling',
@@ -1538,7 +1590,7 @@
 
     // 6) Типографика, Ё, мат и лор — НЕ штрафует индекс живости (отдельная техпроверка)
     const techStatus = techGlossaryErrors === 0 ? 'ok' : (techGlossaryErrors <= 3 ? 'warn' : 'err');
-    const autoFixCount = issues.filter(i => i.autoFix && i.replace !== undefined).length;
+    const autoFixCount = issues.reduce((cnt, i) => (!i.autoFix || i.isParaLevel || i.replace === undefined) ? cnt : cnt + (i.text && i.text.startsWith('"') && i.replace.startsWith('«') ? 2 : 1), 0);
 
     const diagnosticRows = [
       {

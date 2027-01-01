@@ -313,7 +313,7 @@
     btnCloseReport: $('btnCloseReport'), btnCopyReport: $('btnCopyReport'), btnOkReport: $('btnOkReport'),
     categoryPills: $('categoryPills'), severityPills: $('severityPills'),
     viewEditor: $('viewEditor'), viewXray: $('viewXray'),
-    sourceText: $('sourceText'), liveCounter: $('liveCounter'), chkMonoFont: $('chkMonoFont'),
+    sourceText: $('sourceText'), liveCounter: $('liveCounter'), saveState: $('saveState'), chkMonoFont: $('chkMonoFont'), btnExportToolbar: $('btnExportToolbar'),
     btnClearEditor: $('btnClearEditor'), emptyHelper: $('emptyHelper'), btnInsertDemo: $('btnInsertDemo'),
     chapterPaper: $('chapterPaper'),
     desktopIssuePos: $('desktopIssuePos'), desktopIssueBody: $('desktopIssueBody'),
@@ -338,6 +338,7 @@
     btnRunStressLocal: $('btnRunStressLocal'), btnRunStressLive: $('btnRunStressLive'), btnCancelStressLive: $('btnCancelStressLive'),
     stressProgress: $('stressProgress'), stressProgressText: $('stressProgressText'), stressProgressFill: $('stressProgressFill'),
     stressResults: $('stressResults'), stressBenchList: $('stressBenchList'), btnCopyStressReport: $('btnCopyStressReport'),
+    exportModal: $('exportModal'), btnCloseExport: $('btnCloseExport'), exportFileName: $('exportFileName'),
     toast: $('toast')
   };
 
@@ -861,7 +862,8 @@
 
   function bindInspector(box, iss) {
     const pObj = state.analysis.paragraphs[iss.paraIdx];
-    box.querySelectorAll('[data-quick-repl]').forEach(b => b.addEventListener('click', () => applyReplacement(iss.start, iss.end, b.dataset.quickRepl)));
+    const issSource = iss.category === 'spelling' ? 'spelling' : iss.category === 'ai_deep' ? 'ai' : 'manual';
+    box.querySelectorAll('[data-quick-repl]').forEach(b => b.addEventListener('click', () => applyReplacement(iss.start, iss.end, b.dataset.quickRepl, issSource)));
     const del = box.querySelector('[data-quick-del]');
     if (del) del.addEventListener('click', () => {
       const c = el.sourceText.value;
@@ -947,7 +949,7 @@
       });
     }
     const app = box.querySelector('.js-apply');
-    if (app && replIn) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, replIn.value.replace(/\n+/g, ' ')));
+    if (app && replIn) app.addEventListener('click', () => applyReplacement(iss.start, iss.end, replIn.value.replace(/\n+/g, ' '), issSource));
     const tp = box.querySelector('.js-toggle-para'), pb = box.querySelector('.js-para-box');
     if (tp && pb) tp.addEventListener('click', () => pb.classList.toggle('hidden'));
     const sp = box.querySelector('.js-save-para');
@@ -1023,19 +1025,13 @@
   }
 
   function moveInlineFootnotes() {
-    const lines = el.sourceText.value.split('\n');
-    const body = [], collected = [];
-    let sep = false;
-    for (const l of lines) {
-      if (/^\s*---+\s*$/.test(l)) { sep = true; body.push(l); continue; }
-      if (!sep && /^\s*(?:\[\d+\]|\{\d+\})\s+\S/.test(l)) collected.push(l.trim());
-      else body.push(l);
-    }
+    if (!state.analysis) return;
+    const collected = state.analysis.paragraphs.filter(p => p.isInlineFootnote);
     if (!collected.length) return;
-    let out = body.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
-    out += (sep ? '\n' : '\n\n---\n') + collected.join('\n');
-    el.sourceText.value = out;
-    saveDraft(); updateLiveCounter(); runAnalysis(false);
+    const body = state.analysis.paragraphs.filter(p => !p.isInlineFootnote);
+    const sep = body.some(p => p.isFooterSep) ? '\n' : '\n\n---\n';
+    const out = body.map(p => p.text).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + sep + collected.map(p => p.text.trim()).join('\n');
+    applyReplacement(0, el.sourceText.value.length, out, 'footnotes');
     showToast(`Сносок перенесено вниз: ${collected.length}`);
   }
 
@@ -1043,7 +1039,24 @@
      8. INTERACTIONS, MODALS & PERSISTENCE
      ========================================================================== */
   function saveDraft() {
-    try { if (el.sourceText.value.length < 450000) localStorage.setItem(K_DRAFT, el.sourceText.value); } catch (e) {}
+    try {
+      const val = el.sourceText.value;
+      if (val.length < 450000) {
+        localStorage.setItem(K_DRAFT, val);
+        if (el.saveState) {
+          el.saveState.classList.remove('warn');
+          el.saveState.textContent = val.trim() ? 'Черновик сохранён' : '';
+        }
+      } else if (el.saveState) {
+        el.saveState.classList.add('warn');
+        el.saveState.textContent = 'Глава очень большая — сохраняйте через «Скачать»';
+      }
+    } catch (e) {
+      if (el.saveState) {
+        el.saveState.classList.add('warn');
+        el.saveState.textContent = 'Память браузера заполнена — скачайте текст';
+      }
+    }
   }
   function saveOpts() {
     try {
@@ -1054,70 +1067,130 @@
     } catch (e) {}
   }
 
-  function pushUndoSnapshot() {
-    state.undoStack.push(el.sourceText.value);
-    if (state.undoStack.length > 20) state.undoStack.shift();
+  function getContextSignature() {
+    return JSON.stringify([state.modeId, state.activePresetId, state.opts.pov, state.opts.profanityMode, state.opts.yoStrict, state.api.provider, state.api.model]);
   }
 
-  function applyReplacement(start, end, repl, source = 'manual') {
-    const sy = window.scrollY;
-    pushUndoSnapshot();
-    if (state.session) {
-      if (source === 'ai') state.session.aiFixes++;
-      else state.session.manualFixes++;
+  function recordChanges(changes, source) {
+    if (!state.session || !changes || !changes.edits.length) return;
+    const names = { manual: 'Вручную', ai: 'ИИ', spelling: 'Правописание', auto: 'Авточистка', footnotes: 'Сноски' };
+    const counter = source === 'auto' ? 'autoFixed' : (source === 'ai' || source === 'spelling') ? 'aiFixes' : 'manualFixes';
+    state.undoStack.push({
+      text: state.text,
+      counter,
+      count: changes.edits.length,
+      deepAiIssues: state.deepAiIssues.slice(),
+      deepAiVerdict: state.deepAiVerdict ? { ...state.deepAiVerdict } : null,
+      spellingIssues: state.spellingIssues.slice(),
+      spellingVerdict: state.spellingVerdict ? { ...state.spellingVerdict } : null,
+      context: getContextSignature()
+    });
+    if (state.undoStack.length > 20) state.undoStack.shift();
+    state.session[counter] += changes.edits.length;
+    if (!Array.isArray(state.session.journal)) state.session.journal = [];
+    for (const edit of changes.edits) {
+      state.session.journal.push({ ...edit, source: names[source] || 'Правка' });
     }
-    const updated = el.sourceText.value.slice(0, start) + repl + el.sourceText.value.slice(end);
-    el.sourceText.value = updated;
-    state.text = updated;
+  }
+
+  function commitChanges(changes, source) {
+    if (!changes || !changes.edits.length) {
+      showToast('Текст не изменился');
+      return;
+    }
+    const sy = window.scrollY;
+    recordChanges(changes, source);
+
+    // Аккуратно сдвигаем координаты оставшихся ИИ-находок (reanchor), не стирая их
+    if (changes.edits.some(e => e.before.includes('\n') || e.after.includes('\n'))) {
+      state.deepAiIssues = []; state.deepAiVerdict = null;
+      state.spellingIssues = []; state.spellingVerdict = null;
+    } else if (K.Manuscript && state.analysis) {
+      state.spellingIssues = K.Manuscript.reanchor(state.spellingIssues, state.analysis.paragraphs, changes.edits);
+      state.deepAiIssues = K.Manuscript.reanchor(state.deepAiIssues, state.analysis.paragraphs, changes.edits);
+      if (state.spellingVerdict) {
+        state.spellingVerdict = {
+          ...state.spellingVerdict,
+          ...K.AI.computeSpellingVerdict(state.spellingIssues),
+          keptCount: state.spellingIssues.length
+        };
+      }
+      if (state.deepAiVerdict) {
+        state.deepAiVerdict = {
+          ...state.deepAiVerdict,
+          ...K.AI.computeAuditVerdict(state.deepAiIssues, state.analysis.stats.words),
+          keptCount: state.deepAiIssues.length
+        };
+      }
+    }
+
+    el.sourceText.value = changes.text;
+    state.text = changes.text;
     state.selectedIssueId = null;
     state.variantCache.clear(); state.rejectedVariants.clear();
     closeBottomSheet();
     saveDraft(); updateLiveCounter(); runAnalysis(false);
     window.scrollTo({ top: sy });
-    showToast('Правка применена');
+    showToast(source === 'auto'
+      ? `Авточистка: исправлено ${changes.edits.length} (Ё, тире, кавычки, пробелы). Можно отменить.`
+      : 'Правка применена');
+  }
+
+  function applyReplacement(start, end, repl, source = 'manual') {
+    if (!state.analysis) return;
+    const p = state.analysis.paragraphs.find(x => x.start <= start && x.end >= end);
+    const changes = K.Manuscript.changeSet(el.sourceText.value, [{ start, end, replace: repl, paraDisplayNum: p ? p.displayNum : undefined }]);
+    commitChanges(changes, source);
   }
 
   function applyAutoFixTech() {
     if (!state.analysis) return;
-    const fixes = state.analysis.issues
-      .filter(i => i.autoFix && i.replace !== undefined && !i.isParaLevel)
-      .sort((a, b) => a.start - b.start);
-    const nonOverlap = [];
-    let lastEnd = -1;
-    for (const f of fixes) {
-      if (f.start >= lastEnd) { nonOverlap.push(f); lastEnd = f.end; }
-    }
-    if (!nonOverlap.length) { showToast('Нет автоматических правок'); return; }
-    const sy = window.scrollY;
-    pushUndoSnapshot();
-    if (state.session) state.session.autoFixed += nonOverlap.length;
-    let txt = el.sourceText.value;
-    for (let i = nonOverlap.length - 1; i >= 0; i--) {
-      const f = nonOverlap[i];
-      txt = txt.slice(0, f.start) + f.replace + txt.slice(f.end);
-    }
-    el.sourceText.value = txt;
-    state.text = txt;
-    state.selectedIssueId = null;
-    state.variantCache.clear(); state.rejectedVariants.clear();
-    closeBottomSheet();
-    saveDraft(); updateLiveCounter(); runAnalysis(false);
-    window.scrollTo({ top: sy });
-    showToast(`Авточистка: исправлено ${nonOverlap.length} (Ё, тире, кавычки). Можно отменить.`);
+    const items = K.Manuscript.typography(state.analysis.issues);
+    if (!items.length) { showToast('Нет автоматических правок'); return; }
+    const changes = K.Manuscript.changeSet(el.sourceText.value, items, { skipOverlaps: true });
+    if (!changes.edits.length) { showToast('Нет автоматических правок'); return; }
+    commitChanges(changes, 'auto');
   }
 
   function undoLastChange() {
     if (!state.undoStack.length) return;
     const sy = window.scrollY;
     const prev = state.undoStack.pop();
-    el.sourceText.value = prev;
-    state.text = prev;
+    el.sourceText.value = prev.text;
+    state.text = prev.text;
+    if (state.session) {
+      state.session[prev.counter] = Math.max(0, (state.session[prev.counter] || 0) - prev.count);
+      if (Array.isArray(state.session.journal)) state.session.journal.splice(-prev.count);
+    }
+    if (prev.context === getContextSignature()) {
+      state.deepAiIssues = prev.deepAiIssues || [];
+      state.deepAiVerdict = prev.deepAiVerdict || null;
+      state.spellingIssues = prev.spellingIssues || [];
+      state.spellingVerdict = prev.spellingVerdict || null;
+    } else {
+      state.deepAiIssues = []; state.deepAiVerdict = null;
+      state.spellingIssues = []; state.spellingVerdict = null;
+    }
     state.selectedIssueId = null;
     state.variantCache.clear(); state.rejectedVariants.clear();
     closeBottomSheet();
     saveDraft(); updateLiveCounter(); runAnalysis(false);
     window.scrollTo({ top: sy });
     showToast('Последняя правка отменена');
+  }
+
+  function recordTypingDiff(nextText) {
+    const oldText = state.text;
+    if (!state.session || nextText === oldText) return;
+    let start = 0, end = oldText.length, tail = nextText.length;
+    while (start < end && start < tail && oldText[start] === nextText[start]) start++;
+    while (end > start && tail > start && oldText[end - 1] === nextText[tail - 1]) { end--; tail--; }
+    if (end === start && tail === start) return;
+    const changes = K.Manuscript.changeSet(oldText, [{ start, end, replace: nextText.slice(start, tail) }]);
+    recordChanges(changes, 'manual');
+    // Ручной ввод в редакторе сбрасывает устаревшие координаты Слоя 2
+    state.deepAiIssues = []; state.deepAiVerdict = null;
+    state.spellingIssues = []; state.spellingVerdict = null;
   }
 
   function initSessionIfNeeded(analysis) {
@@ -1129,6 +1202,7 @@
       initialLiveliness: Math.max(0, 100 - stats.aiRisk),
       initialTechErrors: stats.techGlossaryErrors || 0,
       initialTotalIssues: typeof stats.layer1IssuesCount === 'number' ? stats.layer1IssuesCount : issues.length,
+      journal: [],
       autoFixed: 0,
       manualFixes: 0,
       aiFixes: 0,
@@ -1137,7 +1211,11 @@
   }
 
   function runAnalysis(switchXray = true) {
-    state.text = el.sourceText.value;
+    const currentVal = el.sourceText.value;
+    if (state.session && currentVal !== state.text) {
+      recordTypingDiff(currentVal);
+    }
+    state.text = currentVal;
     saveDraft();
     state.analysis = analyzeText(state.text, getMode(), getPreset(), state.opts, state.ignoredKeys, state.deepAiIssues, state.spellingIssues);
     initSessionIfNeeded(state.analysis);
@@ -1434,7 +1512,9 @@
   el.tabXray.addEventListener('click', () => setTab('xray'));
   el.btnAnalyze.addEventListener('click', () => {
     if (!el.sourceText.value.trim()) { showToast('Сначала вставьте текст'); return; }
-    state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
+    state.xrayLayer = 'all';
+    state.activeCategories = new Set(Object.keys(CATEGORIES));
+    state.activeSeverity = 'all';
     runAnalysis(true);
     showToast('Проверка завершена');
   });
@@ -1564,9 +1644,8 @@
     }
   });
 
-  // File import (.txt, .md, .fb2 в UTF-8/Windows-1251, .docx)
-  el.fileInput.addEventListener('change', async (e) => {
-    const file = e.target.files[0];
+  // File import (.txt, .md, .fb2 в UTF-8/Windows-1251, .docx) + drag-and-drop
+  async function importChapterFile(file) {
     el.menuPopover.classList.remove('open');
     if (!file) return;
     try {
@@ -1582,14 +1661,45 @@
       } else {
         throw new Error('Поддерживаются файлы .txt, .md, .fb2 и .docx');
       }
+      if (!extracted.trim()) throw new Error('В файле не найден текст');
       el.sourceText.value = extracted;
-      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; if (K.AI && K.AI.resetLogs) K.AI.resetLogs(); state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; if (K.AI && K.AI.resetLogs) K.AI.resetLogs();
+      state.text = extracted;
+      state.ignoredKeys.clear(); state.undoStack = []; state.session = null;
+      state.deepAiIssues = []; state.deepAiVerdict = null;
+      state.spellingIssues = []; state.spellingVerdict = null;
+      state.xrayLayer = 'all';
+      if (K.AI && K.AI.resetLogs) K.AI.resetLogs();
+      if (el.exportFileName) {
+        el.exportFileName.value = file.name.replace(/\.[^.]+$/, '') + ' — чистовик';
+      }
       updateLiveCounter(); runAnalysis(true);
       showToast(`Открыт файл: ${file.name}`);
     } catch (err) {
       showToast('Ошибка открытия файла: ' + err.message);
     }
+  }
+
+  el.fileInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
     e.target.value = '';
+    importChapterFile(file);
+  });
+
+  document.addEventListener('dragover', (e) => {
+    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+      e.preventDefault();
+      if (el.viewEditor) el.viewEditor.classList.add('dragging');
+    }
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget && el.viewEditor) el.viewEditor.classList.remove('dragging');
+  });
+  document.addEventListener('drop', (e) => {
+    if (el.viewEditor) el.viewEditor.classList.remove('dragging');
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      e.preventDefault();
+      importChapterFile(e.dataTransfer.files[0]);
+    }
   });
 
   el.menuCopy.addEventListener('click', () => {
@@ -1605,13 +1715,29 @@
     document.body.appendChild(a); a.select(); try { document.execCommand('copy'); showToast('Текст скопирован'); } catch (e) {} document.body.removeChild(a);
   }
 
-  el.menuDownload.addEventListener('click', () => {
+  function openExportModal() {
     el.menuPopover.classList.remove('open');
-    if (!el.sourceText.value) { showToast('Текст пуст'); return; }
-    const b = new Blob([el.sourceText.value], { type: 'text/plain;charset=utf-8' });
-    const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = 'kamerton_checked.txt'; a.click(); URL.revokeObjectURL(u);
-    showToast('Файл сохранён');
-  });
+    if (!el.sourceText.value.trim()) { showToast('Текст пуст'); return; }
+    if (el.exportModal) el.exportModal.classList.add('open');
+  }
+  function closeExportModal() {
+    if (el.exportModal) el.exportModal.classList.remove('open');
+  }
+  el.menuDownload.addEventListener('click', openExportModal);
+  if (el.btnExportToolbar) el.btnExportToolbar.addEventListener('click', openExportModal);
+  if (el.btnCloseExport) el.btnCloseExport.addEventListener('click', closeExportModal);
+  if (el.exportModal) {
+    el.exportModal.addEventListener('click', (e) => {
+      if (e.target === el.exportModal) { closeExportModal(); return; }
+      const dlBtn = e.target.closest('[data-export-ext]');
+      if (!dlBtn || !K.Export) return;
+      const ext = dlBtn.dataset.exportExt;
+      const baseName = (el.exportFileName && el.exportFileName.value.trim()) || 'Камертон — чистовик';
+      K.Export.download(el.sourceText.value, baseName, ext);
+      closeExportModal();
+      showToast(`Файл сохранён (.${ext})`);
+    });
+  }
 
   function copyFullTechLog() {
     if (!K.AI || !K.AI.formatFullTechLogText) return;
@@ -1718,11 +1844,11 @@
     });
   }
 
-  // Session Report Modal (Отчёт о проделанной работе)
-  function buildSessionReportMarkdown() {
+  // Session Report Modal (Подробный отчёт «Было → Стало» + скачивание .md / .txt)
+  function buildSessionReportText(plain = false) {
     if (!state.analysis) return '';
     const { stats, issues } = state.analysis;
-    const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
+    const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, journal: [], autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
     const curLive = Math.max(0, 100 - stats.aiRisk);
     const curTech = stats.techGlossaryErrors || 0;
     const curL1 = typeof stats.layer1IssuesCount === 'number' ? stats.layer1IssuesCount : issues.length;
@@ -1742,17 +1868,32 @@
     if (state.deepAiVerdict) {
       lines.push(`- **ИИ-аудит (${state.deepAiVerdict.model || state.api.model}):** ${state.deepAiVerdict.label} (${state.deepAiVerdict.keptCount} зам.) — ${state.deepAiVerdict.summary}`);
     }
+    if (plain) {
+      for (let i = 0; i < lines.length; i++) lines[i] = lines[i].replace(/^## /, '').replaceAll('**', '');
+    }
+    const journal = Array.isArray(s.journal) ? s.journal : [];
+    lines.push('', (plain ? '' : '### ') + `Журнал правок: Было → Стало (${journal.length})`);
+    if (!journal.length) {
+      lines.push('Принятых правок пока нет.');
+    } else {
+      for (const edit of journal) {
+        const row = K.Manuscript.describe(edit);
+        lines.push(plain ? row : `- ${row}`);
+      }
+    }
     return lines.join('\n');
   }
 
   function openReportModal() {
     if (!state.analysis || !el.reportModal) return;
     const { stats, issues } = state.analysis;
-    const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
+    const s = state.session || { initialWords: stats.words, initialLiveliness: 100 - stats.aiRisk, initialTechErrors: stats.techGlossaryErrors || 0, initialTotalIssues: issues.length, journal: [], autoFixed: 0, manualFixes: 0, aiFixes: 0, ignored: 0 };
     const curLive = Math.max(0, 100 - stats.aiRisk);
     const curTech = stats.techGlossaryErrors || 0;
     const dLive = curLive - s.initialLiveliness;
     const dTech = s.initialTechErrors - curTech;
+    const journal = Array.isArray(s.journal) ? s.journal : [];
+
     el.reportModalBody.innerHTML = `
       <div class="report-grid">
         <div class="report-stat">
@@ -1777,6 +1918,15 @@
         ${state.spellingVerdict ? `<br><br><b>Правописание (${escapeHtml(state.spellingVerdict.model || state.api.model)}):</b> ${escapeHtml(state.spellingVerdict.label)} (орф.: ${state.spellingVerdict.byKind.ortho || 0}, зап.: ${state.spellingVerdict.byKind.punct || 0}, грам.: ${state.spellingVerdict.byKind.grammar || 0}, врем.: ${state.spellingVerdict.byKind.tense || 0}).` : ''}
         ${state.deepAiVerdict ? `<br><br><b>ИИ-аудит (${escapeHtml(state.deepAiVerdict.model || state.api.model)}):</b> ${escapeHtml(state.deepAiVerdict.label)} (${state.deepAiVerdict.keptCount} зам.) — ${escapeHtml(state.deepAiVerdict.summary)}` : ''}
       </div>
+      <div class="journal-title">
+        <span>Журнал «Было → Стало»</span>
+        <span style="color:var(--text-muted);font-weight:500;">${journal.length} шт.</span>
+      </div>
+      <div class="journal-wrap">
+        ${journal.length
+          ? journal.map(edit => `<div class="journal-row">${escapeHtml(K.Manuscript.describe(edit))}</div>`).join('')
+          : '<div class="empty-note">Принятых правок пока нет. Примените авточистку или любую правку — они появятся здесь.</div>'}
+      </div>
     `;
     el.reportModal.classList.add('open');
   }
@@ -1784,9 +1934,19 @@
   if (el.btnSessionReport) el.btnSessionReport.addEventListener('click', openReportModal);
   if (el.btnCloseReport) el.btnCloseReport.addEventListener('click', closeReportModal);
   if (el.btnOkReport) el.btnOkReport.addEventListener('click', closeReportModal);
-  if (el.reportModal) el.reportModal.addEventListener('click', (e) => { if (e.target === el.reportModal) closeReportModal(); });
+  if (el.reportModal) {
+    el.reportModal.addEventListener('click', (e) => {
+      if (e.target === el.reportModal) { closeReportModal(); return; }
+      const dl = e.target.closest('[data-report-dl]');
+      if (dl && K.Export) {
+        const ext = dl.dataset.reportDl;
+        K.Export.download(buildSessionReportText(ext === 'txt'), 'Камертон — отчёт', ext);
+        showToast(`Отчёт скачан (.${ext})`);
+      }
+    });
+  }
   if (el.btnCopyReport) el.btnCopyReport.addEventListener('click', () => {
-    const md = buildSessionReportMarkdown();
+    const md = buildSessionReportText(false);
     if (!md) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(md).then(() => showToast('Отчёт скопирован в буфер')).catch(() => fallbackCopy(md));
