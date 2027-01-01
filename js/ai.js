@@ -1,6 +1,6 @@
 /* ==========================================================================
    КАМЕРТОН — МОДУЛЬ ИИ-API, СЛОЙ 2 (js/ai.js)
-   Шаг 3.3: стабильный ИИ-аудит (temp: 0.0) + структурный аудит сцен,
+   Шаг 3.4: стабильный ИИ-аудит (temp: 0.0) + структурный аудит сцен,
    строгий корректор «Правописание» (temp: 0.0, без дублей тире и noop),
    «Живые варианты» с 3 глубинами правки, «Под мой голос», «Ещё варианты»
    без повторов и JS-сверкой фактов «до/после» + единый техлог без ключа.
@@ -83,6 +83,7 @@
 
     for (let idx = 0; idx < chunkParas.length; idx++) {
       const p = chunkParas[idx];
+      const baseOff = p.offset || 0;
       const pos = p.text.indexOf(q);
       if (pos !== -1) {
         return {
@@ -90,8 +91,8 @@
           paraIndex: p.index,
           paraText: p.text,
           matchedQuote: q,
-          localStart: pos,
-          localEnd: pos + q.length,
+          localStart: baseOff + pos,
+          localEnd: baseOff + pos + q.length,
           exact: true
         };
       }
@@ -102,26 +103,75 @@
 
     for (let idx = 0; idx < chunkParas.length; idx++) {
       const p = chunkParas[idx];
+      const baseOff = p.offset || 0;
       const np = normalizeWithMap(p.text);
       const pos = np.text.indexOf(normQ);
       if (pos !== -1) {
         const startItem = np.map[pos];
         const endItem = np.map[pos + normQ.length - 1];
         if (!startItem || !endItem) continue;
-        const localStart = startItem.origStart;
-        const localEnd = endItem.origEnd;
+        const relStart = startItem.origStart;
+        const relEnd = endItem.origEnd;
         return {
           chunkPos: idx,
           paraIndex: p.index,
           paraText: p.text,
-          matchedQuote: p.text.slice(localStart, localEnd),
-          localStart,
-          localEnd,
+          matchedQuote: p.text.slice(relStart, relEnd),
+          localStart: baseOff + relStart,
+          localEnd: baseOff + relEnd,
           exact: false
         };
       }
     }
     return null;
+  }
+
+  /* --------------------------------------------------------------------------
+     Устойчивое разбиение на чанки (делит даже гигантский абзац по границам слов)
+     -------------------------------------------------------------------------- */
+  function makeChunks(paragraphs, limit) {
+    const chunks = [];
+    let paras = [], words = 0, chars = 0, totalWords = 0;
+    const maxChars = limit * 12;
+
+    function flush() {
+      if (paras.length) chunks.push({ paras, words });
+      paras = [];
+      words = 0;
+      chars = 0;
+    }
+
+    function append(p, offset, end, count) {
+      if (paras.length && (words + count > limit || chars + (end - offset) > maxChars)) flush();
+      paras.push({ index: p.index, text: p.text.slice(offset, end), offset });
+      words += count;
+      totalWords += count;
+      chars += (end - offset);
+    }
+
+    for (const p of paragraphs) {
+      const text = String(p.text || '');
+      const paraWords = countWordsConsistent(text);
+      if (paraWords <= limit && text.length <= maxChars) {
+        append(p, 0, text.length, paraWords);
+        continue;
+      }
+      // Гигантский абзац режем по границам слов с сохранением точного offset
+      let start = 0, count = 0;
+      for (const match of text.matchAll(/\S+/g)) {
+        if (count > 0 && (count >= limit || match.index - start >= maxChars)) {
+          append(p, start, match.index, count);
+          start = match.index;
+          count = 0;
+        }
+        count++;
+      }
+      if (start < text.length) {
+        append(p, start, text.length, count || countWordsConsistent(text.slice(start)));
+      }
+    }
+    flush();
+    return { chunks, totalWords };
   }
 
   /* --------------------------------------------------------------------------
@@ -476,10 +526,13 @@
     if (keptIssues.length === 0) {
       return { status: 'ok', label: 'Чисто', errorCount, warnCount, rate: 0 };
     }
-    if (errorCount === 0 && rate <= 2.2) {
+    if (errorCount === 0 && (keptIssues.length <= 3 || rate <= 2.5)) {
       return { status: 'ok', label: 'Живой текст', errorCount, warnCount, rate: Number(rate.toFixed(1)) };
     }
-    if (rate <= 5.5) {
+    if (errorCount === 0 && rate <= 8.5) {
+      return { status: 'warn', label: 'Есть правки', errorCount, warnCount, rate: Number(rate.toFixed(1)) };
+    }
+    if (errorCount <= 1 && rate <= 5.5) {
       return { status: 'warn', label: 'Есть правки', errorCount, warnCount, rate: Number(rate.toFixed(1)) };
     }
     return { status: 'err', label: 'Нужна редактура', errorCount, warnCount, rate: Number(rate.toFixed(1)) };
@@ -545,7 +598,7 @@
     let rawText = '';
 
     if (provider === 'gemini') {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       const body = {
         contents: [{ role: 'user', parts: [{ text: promptText }] }],
         generationConfig: { temperature, responseMimeType: 'application/json' }
@@ -555,7 +608,7 @@
       }
       const resp = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(body),
         signal
       });
@@ -621,7 +674,7 @@
      Живые варианты (шторка правки) — 3 глубины, «Под мой голос», «Ещё варианты»,
      JS-сверка фактов «до/после»
      -------------------------------------------------------------------------- */
-  async function fetchAiVariants({ iss, analysis, mode, preset, opts, api, excludeVariants, depth }) {
+  async function fetchAiVariants({ iss, analysis, mode, preset, opts, api, excludeVariants, depth, signal }) {
     const pObj = analysis.paragraphs[iss.paraIdx];
     const prevP = analysis.paragraphs.slice(0, iss.paraIdx).reverse().find(p => !p.isEmpty && !p.isSceneBreak && !p.isInlineFootnote);
     const nextP = analysis.paragraphs.slice(iss.paraIdx + 1).find(p => !p.isEmpty && !p.isSceneBreak && !p.isInlineFootnote);
@@ -669,7 +722,7 @@ ${whole
     // Для повторной генерации («Ещё варианты») чуть повышаем температуру, чтобы модель дала свежие ходы
     const hasExcl = Array.isArray(excludeVariants) && excludeVariants.length > 0;
     const VAR_TEMP = activeDepth === 'light' ? (hasExcl ? 0.35 : 0.25) : (hasExcl ? 0.58 : 0.42);
-    const resp = await callAiJson(api, prompt, undefined, { retries: 1, temperature: VAR_TEMP, returnMeta: true });
+    const resp = await callAiJson(api, prompt, signal, { retries: 1, temperature: VAR_TEMP, returnMeta: true });
     const res = resp.data || {};
     if (!Array.isArray(res.variants)) throw new Error('Некорректный формат ответа ИИ.');
 
@@ -711,27 +764,12 @@ ${whole
      -------------------------------------------------------------------------- */
   async function runSpellingCheckChunks({ bodyParas, mode, preset, opts, api, signal, onProgress }) {
     const MAX_CHUNK_WORDS = 3500;
-    const chunks = [];
-    let cur = [], wc = 0, totalWords = 0;
-
-    for (const p of bodyParas) {
-      const c = countWordsConsistent(p.text);
-      totalWords += c;
-      if (wc + c > MAX_CHUNK_WORDS && cur.length) {
-        chunks.push({ paras: cur, words: wc });
-        cur = [p];
-        wc = c;
-      } else {
-        cur.push(p);
-        wc += c;
-      }
-    }
-    if (cur.length) chunks.push({ paras: cur, words: wc });
+    const { chunks, totalWords } = makeChunks(bodyParas, MAX_CHUNK_WORDS);
 
     const SPELL_TEMP = 0.0;
     const startedAt = Date.now();
     const techLog = {
-      version: '3.3',
+      version: '3.4',
       timestamp: new Date().toISOString(),
       task: 'spelling',
       provider: api.provider || 'unknown',
@@ -760,7 +798,7 @@ ${whole
       }
 
       const prevTail = i > 0
-        ? chunks[i - 1].paras.slice(-3).map(p => p.text).join('\n')
+        ? chunks[i - 1].paras.slice(-3).map(p => p.text).join('\n').slice(-2000)
         : '';
       const chunkText = chunkObj.paras.map(p => p.text).join('\n\n');
 
@@ -858,22 +896,7 @@ ${chunkText}`;
      -------------------------------------------------------------------------- */
   async function runDeepAuditChunks({ bodyParas, mode, preset, opts, api, signal, onProgress }) {
     const MAX_CHUNK_WORDS = 4500;
-    const chunks = [];
-    let cur = [], wc = 0, totalWords = 0;
-
-    for (const p of bodyParas) {
-      const c = countWordsConsistent(p.text);
-      totalWords += c;
-      if (wc + c > MAX_CHUNK_WORDS && cur.length) {
-        chunks.push({ paras: cur, words: wc });
-        cur = [p];
-        wc = c;
-      } else {
-        cur.push(p);
-        wc += c;
-      }
-    }
-    if (cur.length) chunks.push({ paras: cur, words: wc });
+    const { chunks, totalWords } = makeChunks(bodyParas, MAX_CHUNK_WORDS);
 
     const povRules = buildPovRulesBlock(opts);
     const profRules = buildProfanityRulesBlock(opts);
@@ -882,7 +905,7 @@ ${chunkText}`;
     const startedAt = Date.now();
 
     const techLog = {
-      version: '3.3',
+      version: '3.4',
       timestamp: new Date().toISOString(),
       task: 'deep_audit',
       provider: api.provider || 'unknown',
@@ -914,7 +937,7 @@ ${chunkText}`;
       }
 
       const prevTail = i > 0
-        ? chunks[i - 1].paras.slice(-3).map(p => p.text).join('\n')
+        ? chunks[i - 1].paras.slice(-3).map(p => p.text).join('\n').slice(-2000)
         : '';
       const chunkText = chunkObj.paras.map(p => p.text).join('\n\n');
 
@@ -1049,7 +1072,7 @@ ${chunkText}`;
 
   function formatFullTechLogText({ analysis, mode, preset, opts, api }) {
     const payload = {
-      kamertonVersion: '3.3',
+      kamertonVersion: '3.4',
       exportedAt: new Date().toISOString(),
       config: {
         mode: mode ? mode.id : 'prose',
@@ -1108,7 +1131,7 @@ ${chunkText}`;
     for (const secret of keysToMask) {
       if (secret && secret.length >= 6) json = json.split(secret).join('[REDACTED_KEY]');
     }
-    return `### Техлог Камертон v3.3 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return `### Техлог Камертон v3.4 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   function formatTechLogText(secretKeyToMask) {
@@ -1122,7 +1145,15 @@ ${chunkText}`;
     });
   }
 
+  function resetLogs() {
+    lastAuditLog = null;
+    lastSpellingLog = null;
+    lastVariantsLogs.length = 0;
+  }
+
   K.AI = {
+    resetLogs,
+    makeChunks,
     callAiJson,
     fetchAiVariants,
     runSpellingCheckChunks,

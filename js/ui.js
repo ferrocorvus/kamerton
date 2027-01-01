@@ -54,6 +54,10 @@
     spellingIssues: [],
     spellingVerdict: null,
     aiAbort: null,
+    variantAbort: null,
+    stressAbort: null,
+    lastStressLocal: null,
+    lastStressLive: null,
     variantCache: new Map(),
     rejectedVariants: new Map(),
     sheetExpanded: false
@@ -62,7 +66,7 @@
   const getMode = () => MODES[state.modeId] || MODES.prose;
   const getPreset = () => state.presets.find(p => p.id === state.activePresetId) || state.presets[0];
 
-  async function fetchAiVariants(iss, excludeVariants = []) {
+  async function fetchAiVariants(iss, excludeVariants = [], signal) {
     return K.AI.fetchAiVariants({
       iss,
       analysis: state.analysis,
@@ -71,7 +75,8 @@
       opts: state.opts,
       api: state.api,
       excludeVariants,
-      depth: state.opts.editDepth || 'standard'
+      depth: state.opts.editDepth || 'standard',
+      signal
     });
   }
 
@@ -89,6 +94,7 @@
     el.aiProgress.classList.remove('hidden');
     el.btnAiAudit.disabled = true;
     if (el.btnSpelling) el.btnSpelling.disabled = true;
+    if (el.btnFullAi) el.btnFullAi.disabled = true;
 
     try {
       const { found, summary, sceneAudit, verdictMeta, droppedCount } = await K.AI.runDeepAuditChunks({
@@ -127,6 +133,7 @@
       el.aiProgress.classList.add('hidden');
       el.btnAiAudit.disabled = false;
       if (el.btnSpelling) el.btnSpelling.disabled = false;
+      if (el.btnFullAi) el.btnFullAi.disabled = false;
       state.aiAbort = null;
     }
   }
@@ -145,6 +152,7 @@
     el.aiProgress.classList.remove('hidden');
     el.btnAiAudit.disabled = true;
     if (el.btnSpelling) el.btnSpelling.disabled = true;
+    if (el.btnFullAi) el.btnFullAi.disabled = true;
 
     try {
       const { found, verdictMeta, droppedCount } = await K.AI.runSpellingCheckChunks({
@@ -181,6 +189,92 @@
       el.aiProgress.classList.add('hidden');
       el.btnAiAudit.disabled = false;
       if (el.btnSpelling) el.btnSpelling.disabled = false;
+      if (el.btnFullAi) el.btnFullAi.disabled = false;
+      state.aiAbort = null;
+    }
+  }
+
+  async function runFullAiCheck() {
+    if (!state.api.key) { openApiModal(); showToast('Сначала подключите API-ключ'); return; }
+    if (!el.sourceText.value.trim()) { showToast('Вставьте текст для проверки'); return; }
+    if (!state.analysis) runAnalysis(true);
+
+    const bodyParas = state.analysis.paragraphs.filter(
+      p => !p.isEmpty && !p.isSceneBreak && !p.isFooterSep && !p.isFooter && !p.isInlineFootnote && !p.isAuthorNote && !p.isChapterHeader && !p.isMetaLine
+    );
+    if (!bodyParas.length) { showToast('Нет текста для проверки'); return; }
+
+    state.aiAbort = new AbortController();
+    el.aiProgress.classList.remove('hidden');
+    el.btnAiAudit.disabled = true;
+    if (el.btnSpelling) el.btnSpelling.disabled = true;
+    if (el.btnFullAi) el.btnFullAi.disabled = true;
+
+    let spellDone = false;
+    try {
+      // Шаг 1/2: Правописание
+      const sp = await K.AI.runSpellingCheckChunks({
+        bodyParas,
+        mode: getMode(),
+        preset: getPreset(),
+        opts: state.opts,
+        api: state.api,
+        signal: state.aiAbort.signal,
+        onProgress: (pct, label) => {
+          if (label) el.aiProgressText.textContent = `[1/2] ${label}`;
+          el.aiProgressFill.style.width = `${Math.round(pct * 0.5)}%`;
+        }
+      });
+      state.spellingIssues = sp.found;
+      state.spellingVerdict = {
+        status: (sp.verdictMeta && sp.verdictMeta.status) || (sp.found.length ? 'warn' : 'ok'),
+        label: (sp.verdictMeta && sp.verdictMeta.label) || (sp.found.length ? `${sp.found.length} прав.` : 'Без ошибок'),
+        byKind: (sp.verdictMeta && sp.verdictMeta.byKind) || { ortho: 0, punct: 0, grammar: 0, tense: 0 },
+        keptCount: sp.found.length,
+        droppedCount: sp.droppedCount || 0,
+        model: state.api.model
+      };
+      state.activeCategories.add('spelling');
+      spellDone = true;
+      runAnalysis(true);
+
+      // Шаг 2/2: ИИ-аудит
+      const au = await K.AI.runDeepAuditChunks({
+        bodyParas,
+        mode: getMode(),
+        preset: getPreset(),
+        opts: state.opts,
+        api: state.api,
+        signal: state.aiAbort.signal,
+        onProgress: (pct, label) => {
+          if (label) el.aiProgressText.textContent = `[2/2] ${label}`;
+          el.aiProgressFill.style.width = `${50 + Math.round(pct * 0.5)}%`;
+        }
+      });
+      state.deepAiIssues = au.found;
+      state.deepAiVerdict = {
+        status: (au.verdictMeta && au.verdictMeta.status) || (au.found.length ? 'warn' : 'ok'),
+        label: (au.verdictMeta && au.verdictMeta.label) || (au.found.length ? 'Есть правки' : 'Чисто'),
+        errorCount: (au.verdictMeta && au.verdictMeta.errorCount) || 0,
+        warnCount: (au.verdictMeta && au.verdictMeta.warnCount) || 0,
+        keptCount: au.found.length,
+        droppedCount: au.droppedCount || 0,
+        model: state.api.model,
+        summary: au.summary,
+        sceneAudit: Array.isArray(au.sceneAudit) ? au.sceneAudit : []
+      };
+      state.activeCategories.add('ai_deep');
+      state.xrayLayer = 'all';
+      runAnalysis(true);
+      showToast(`Полная проверка готова · правописание: ${sp.found.length}, аудит: ${au.found.length}`);
+    } catch (err) {
+      if (err.name === 'AbortError') showToast(spellDone ? 'Правописание готово · аудит остановлен' : 'Полная проверка остановлена');
+      else showToast((spellDone ? 'Правописание готово · ошибка аудита: ' : 'Ошибка API: ') + err.message);
+    } finally {
+      el.aiProgress.classList.add('hidden');
+      el.btnAiAudit.disabled = false;
+      if (el.btnSpelling) el.btnSpelling.disabled = false;
+      if (el.btnFullAi) el.btnFullAi.disabled = false;
       state.aiAbort = null;
     }
   }
@@ -200,14 +294,14 @@
     menuSiteStd: $('menuSiteStd'), menuSiteStdLabel: $('menuSiteStdLabel'),
     menuYoToggle: $('menuYoToggle'), menuYoLabel: $('menuYoLabel'),
     menuPovSub: $('menuPovSub'),
-    menuOpenPresets: $('menuOpenPresets'), menuOpenHelp: $('menuOpenHelp'),
+    menuOpenPresets: $('menuOpenPresets'), menuOpenHelp: $('menuOpenHelp'), menuOpenStress: $('menuOpenStress'),
     btnHelpModal: $('btnHelpModal'),
     modeSegmented: $('modeSegmented'),
     btnPovPill: $('btnPovPill'), activePovPillLabel: $('activePovPillLabel'),
     btnPresets: $('btnPresets'), activePresetLabel: $('activePresetLabel'),
     modeHintText: $('modeHintText'), btnInlineHelp: $('btnInlineHelp'),
     tabEditor: $('tabEditor'), tabXray: $('tabXray'),
-    btnAnalyze: $('btnAnalyze'), btnSpelling: $('btnSpelling'), btnAiAudit: $('btnAiAudit'),
+    btnAnalyze: $('btnAnalyze'), btnSpelling: $('btnSpelling'), btnAiAudit: $('btnAiAudit'), btnFullAi: $('btnFullAi'),
     aiProgress: $('aiProgress'), aiProgressText: $('aiProgressText'), aiProgressFill: $('aiProgressFill'), btnCancelAi: $('btnCancelAi'),
     dashboard: $('dashboard'), verdictRow: $('verdictRow'), metricsStrip: $('metricsStrip'),
     autofixBar: $('autofixBar'), btnAutoFixTech: $('btnAutoFixTech'), autoFixLabel: $('autoFixLabel'), btnUndoFix: $('btnUndoFix'),
@@ -239,7 +333,11 @@
     apiSavedBadges: $('apiSavedBadges'), apiTestStatus: $('apiTestStatus'), btnCloseApi: $('btnCloseApi'), btnCancelApi: $('btnCancelApi'),
     btnSaveApi: $('btnSaveApi'), btnTestApi: $('btnTestApi'), btnClearApi: $('btnClearApi'),
     helpModal: $('helpModal'), helpModesList: $('helpModesList'),
-    btnCloseHelp: $('btnCloseHelp'), btnOkHelp: $('btnOkHelp'),
+    btnCloseHelp: $('btnCloseHelp'), btnOkHelp: $('btnOkHelp'), btnOpenStressFromHelp: $('btnOpenStressFromHelp'),
+    stressModal: $('stressModal'), btnCloseStress: $('btnCloseStress'), btnOkStress: $('btnOkStress'),
+    btnRunStressLocal: $('btnRunStressLocal'), btnRunStressLive: $('btnRunStressLive'), btnCancelStressLive: $('btnCancelStressLive'),
+    stressProgress: $('stressProgress'), stressProgressText: $('stressProgressText'), stressProgressFill: $('stressProgressFill'),
+    stressResults: $('stressResults'), stressBenchList: $('stressBenchList'), btnCopyStressReport: $('btnCopyStressReport'),
     toast: $('toast')
   };
 
@@ -789,14 +887,22 @@
       }
       if (mergedExclude.length) state.rejectedVariants.set(iss.id, mergedExclude.slice(-8));
 
+      if (state.variantAbort) state.variantAbort.abort();
+      const ctrl = new AbortController();
+      state.variantAbort = ctrl;
+      const targetId = iss.id;
       ask.disabled = true; ask.textContent = prevVars.length ? 'Подбираю новые варианты...' : 'Подбираю варианты...';
       try {
-        const vars = await fetchAiVariants(iss, mergedExclude);
-        state.variantCache.set(iss.id, vars);
-        renderActiveIssue();
+        const vars = await fetchAiVariants(iss, mergedExclude, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        state.variantCache.set(targetId, vars);
+        if (state.selectedIssueId === targetId) renderActiveIssue();
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
         showToast('Ошибка API: ' + err.message);
         ask.disabled = false; ask.textContent = prevVars.length ? 'Ещё варианты (без повторов)' : 'Подобрать живые варианты (ИИ)';
+      } finally {
+        if (state.variantAbort === ctrl) state.variantAbort = null;
       }
     });
     box.querySelectorAll('[data-ai-idx]').forEach(b => b.addEventListener('click', () => {
@@ -1064,6 +1170,7 @@
     el.bottomSheet.setAttribute('aria-hidden', 'false');
   }
   function closeBottomSheet(clearSelection = false) {
+    if (state.variantAbort) { state.variantAbort.abort(); state.variantAbort = null; }
     el.sheetBackdrop.classList.remove('open'); el.bottomSheet.classList.remove('open');
     el.bottomSheet.setAttribute('aria-hidden', 'true');
     if (clearSelection) clearIssueSelection();
@@ -1186,6 +1293,116 @@
   }
   function closeHelpModal() { el.helpModal.classList.remove('open'); }
 
+  // Stress Test Bench Modal (Шаг 3.4)
+  function renderStressBenchList() {
+    if (!el.stressBenchList || !K.StressTest) return;
+    el.stressBenchList.innerHTML = K.StressTest.BENCHMARKS.map(bm => `
+      <div class="stress-bench-row">
+        <div class="stress-bench-meta">
+          <strong>${escapeHtml(bm.title)}</strong>
+          <span>${escapeHtml(bm.subtitle)}</span>
+        </div>
+        <button type="button" class="btn btn-sm" data-load-bm="${escapeHtml(bm.id)}">В редактор</button>
+      </div>
+    `).join('');
+  }
+
+  function renderStressResults() {
+    if (!el.stressResults) return;
+    const blocks = [];
+    if (state.lastStressLocal) {
+      const loc = state.lastStressLocal;
+      blocks.push(`
+        <div class="stress-card ${loc.pass ? 'pass' : 'fail'}">
+          <div class="stress-card-head">
+            <span>Слой 1 · 3 эталона</span>
+            <span class="${loc.pass ? 'stress-pill-pass' : 'stress-pill-fail'}">${loc.pass ? 'ALL PASS' : 'ЕСТЬ FAIL'}</span>
+          </div>
+          ${loc.benchmarks.map(b => `
+            <div style="margin-top:4px;">
+              <div style="font-size:12.5px;font-weight:700;display:flex;justify-content:space-between;gap:8px;">
+                <span>${escapeHtml(b.title)} (${b.words} сл.)</span>
+                <span class="${b.pass ? 'stress-pill-pass' : 'stress-pill-fail'}">${b.pass ? 'PASS' : 'FAIL'}</span>
+              </div>
+              <div class="stress-check-list">
+                ${b.checks.map(c => `
+                  <div class="stress-check-row">
+                    <span class="stress-check-name">${c.pass ? '✓' : '✕'} ${escapeHtml(c.name)}</span>
+                    <span class="stress-check-val">${escapeHtml(c.actual)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+      const unitsPass = loc.units.every(u => u.pass);
+      blocks.push(`
+        <div class="stress-card ${unitsPass ? 'pass' : 'fail'}">
+          <div class="stress-card-head">
+            <span>Фильтры Слоя 2 и анти-галлюцинация (6 ловушек)</span>
+            <span class="${unitsPass ? 'stress-pill-pass' : 'stress-pill-fail'}">${loc.units.filter(u => u.pass).length}/${loc.units.length} PASS</span>
+          </div>
+          <div class="stress-check-list">
+            ${loc.units.map(u => `
+              <div class="stress-check-row">
+                <span class="stress-check-name">${u.pass ? '✓' : '✕'} ${escapeHtml(u.name)}</span>
+                <span class="stress-check-val">${escapeHtml(u.actual)}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    if (state.lastStressLive) {
+      const live = state.lastStressLive;
+      blocks.push(`
+        <div class="stress-card ${live.pass ? 'pass' : 'fail'}">
+          <div class="stress-card-head">
+            <span>Слой 2 · Живой API (${escapeHtml(live.model)})</span>
+            <span class="${live.pass ? 'stress-pill-pass' : 'stress-pill-fail'}">${live.pass ? 'ALL PASS' : 'ЕСТЬ FAIL'}</span>
+          </div>
+          ${live.results.map(r => `
+            <div style="margin-top:4px;">
+              <div style="font-size:12.5px;font-weight:700;display:flex;justify-content:space-between;gap:8px;">
+                <span>${escapeHtml(r.title)}</span>
+                <span class="${r.pass ? 'stress-pill-pass' : 'stress-pill-fail'}">${r.pass ? 'PASS' : 'FAIL'}</span>
+              </div>
+              <div class="stress-check-list">
+                ${r.checks.map(c => `
+                  <div class="stress-check-row">
+                    <span class="stress-check-name">${c.pass ? '✓' : '✕'} ${escapeHtml(c.name)}</span>
+                    <span class="stress-check-val">${escapeHtml(c.actual)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+    }
+
+    el.stressResults.innerHTML = blocks.length
+      ? blocks.join('')
+      : '<div class="empty-note">Нажмите «Прогнать Слой 1 + фильтры», чтобы мгновенно проверить движок и анти-галлюцинационный фильтр.</div>';
+  }
+
+  function openStressModal() {
+    el.menuPopover.classList.remove('open');
+    closeHelpModal();
+    renderStressBenchList();
+    if (!state.lastStressLocal && K.StressTest) {
+      state.lastStressLocal = K.StressTest.runLocalSuite();
+    }
+    renderStressResults();
+    if (el.stressModal) el.stressModal.classList.add('open');
+  }
+  function closeStressModal() {
+    if (state.stressAbort) { state.stressAbort.abort(); state.stressAbort = null; }
+    if (el.stressModal) el.stressModal.classList.remove('open');
+  }
+
   /* ==========================================================================
      9. EVENT LISTENERS
      ========================================================================== */
@@ -1223,6 +1440,7 @@
   });
   if (el.btnSpelling) el.btnSpelling.addEventListener('click', runSpellingCheck);
   el.btnAiAudit.addEventListener('click', runDeepAiAudit);
+  if (el.btnFullAi) el.btnFullAi.addEventListener('click', runFullAiCheck);
   el.btnCancelAi.addEventListener('click', () => { if (state.aiAbort) state.aiAbort.abort(); });
 
   // Menu popover
@@ -1261,6 +1479,84 @@
   if (el.btnCloseHelp) el.btnCloseHelp.addEventListener('click', closeHelpModal);
   if (el.btnOkHelp) el.btnOkHelp.addEventListener('click', closeHelpModal);
   if (el.helpModal) el.helpModal.addEventListener('click', (e) => { if (e.target === el.helpModal) closeHelpModal(); });
+  if (el.menuOpenStress) el.menuOpenStress.addEventListener('click', openStressModal);
+  if (el.btnOpenStressFromHelp) el.btnOpenStressFromHelp.addEventListener('click', openStressModal);
+  if (el.btnCloseStress) el.btnCloseStress.addEventListener('click', closeStressModal);
+  if (el.btnOkStress) el.btnOkStress.addEventListener('click', closeStressModal);
+  if (el.stressModal) el.stressModal.addEventListener('click', (e) => { if (e.target === el.stressModal) closeStressModal(); });
+  if (el.btnRunStressLocal) {
+    el.btnRunStressLocal.addEventListener('click', () => {
+      if (!K.StressTest) return;
+      state.lastStressLocal = K.StressTest.runLocalSuite();
+      renderStressResults();
+      showToast(state.lastStressLocal.pass ? 'Слой 1 и фильтры: все тесты PASS ✓' : 'Есть замечания FAIL — см. таблицу');
+    });
+  }
+  if (el.btnRunStressLive) {
+    el.btnRunStressLive.addEventListener('click', async () => {
+      if (!K.StressTest) return;
+      if (!state.api.key) { closeStressModal(); openApiModal(); showToast('Сначала подключите API-ключ'); return; }
+      state.stressAbort = new AbortController();
+      el.btnRunStressLive.disabled = true;
+      el.btnCancelStressLive.classList.remove('hidden');
+      el.stressProgress.classList.remove('hidden');
+      el.stressProgressFill.style.width = '5%';
+      try {
+        state.lastStressLive = await K.StressTest.runLiveAiSuite({
+          api: state.api,
+          signal: state.stressAbort.signal,
+          onProgress: (pct, label) => {
+            if (label) el.stressProgressText.textContent = label;
+            el.stressProgressFill.style.width = `${pct}%`;
+          }
+        });
+        renderStressResults();
+        showToast(state.lastStressLive.pass ? 'Живой стресс-тест Слоя 2: PASS ✓' : 'Слой 2: есть FAIL — скопируйте отчёт');
+      } catch (err) {
+        if (err && err.name === 'AbortError') showToast('Стресс-тест остановлен');
+        else showToast('Ошибка API в стресс-тесте: ' + err.message);
+      } finally {
+        el.btnRunStressLive.disabled = false;
+        el.btnCancelStressLive.classList.add('hidden');
+        el.stressProgress.classList.add('hidden');
+        state.stressAbort = null;
+      }
+    });
+  }
+  if (el.btnCancelStressLive) {
+    el.btnCancelStressLive.addEventListener('click', () => { if (state.stressAbort) state.stressAbort.abort(); });
+  }
+  if (el.btnCopyStressReport) {
+    el.btnCopyStressReport.addEventListener('click', () => {
+      if (!K.StressTest) return;
+      if (!state.lastStressLocal) state.lastStressLocal = K.StressTest.runLocalSuite();
+      const txt = K.StressTest.formatReportText(state.lastStressLocal, state.lastStressLive, state.api.key);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => showToast('Отчёт стресс-теста (без ключа) скопирован')).catch(() => fallbackCopy(txt));
+      } else fallbackCopy(txt);
+    });
+  }
+  if (el.stressBenchList) {
+    el.stressBenchList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-load-bm]');
+      if (!btn || !K.StressTest) return;
+      const bm = K.StressTest.BENCHMARKS.find(x => x.id === btn.dataset.loadBm);
+      if (!bm) return;
+      if (el.sourceText.value.trim() && !confirm(`Заменить текст в редакторе эталоном «${bm.title}»?`)) return;
+      el.sourceText.value = bm.text;
+      state.modeId = bm.mode;
+      state.opts = { ...state.opts, ...bm.opts };
+      state.ignoredKeys.clear(); state.undoStack = []; state.session = null;
+      state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null;
+      state.xrayLayer = 'all';
+      if (K.AI && K.AI.resetLogs) K.AI.resetLogs();
+      el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
+      saveOpts(); syncMenuLabels(); updateLiveCounter();
+      closeStressModal();
+      runAnalysis(true);
+      showToast(`Загружен ${bm.title}`);
+    });
+  }
   el.verdictRow.addEventListener('click', (e) => {
     if (e.target.closest('.js-open-help')) { openHelpModal(); return; }
     if (e.target.closest('.js-copy-techlog')) {
@@ -1287,7 +1583,7 @@
         throw new Error('Поддерживаются файлы .txt, .md, .fb2 и .docx');
       }
       el.sourceText.value = extracted;
-      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all';
+      state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; if (K.AI && K.AI.resetLogs) K.AI.resetLogs(); state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; if (K.AI && K.AI.resetLogs) K.AI.resetLogs();
       updateLiveCounter(); runAnalysis(true);
       showToast(`Открыт файл: ${file.name}`);
     } catch (err) {
@@ -1360,7 +1656,7 @@
   el.btnClearEditor.addEventListener('click', () => {
     if (el.sourceText.value.trim() && !confirm('Очистить текст?')) return;
     el.sourceText.value = ''; state.text = ''; state.analysis = null; state.selectedIssueId = null;
-    state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null;
+    state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; if (K.AI && K.AI.resetLogs) K.AI.resetLogs();
     try { localStorage.removeItem(K_DRAFT); } catch (e) {}
     updateLiveCounter(); renderDashboard(); setTab('editor');
   });
