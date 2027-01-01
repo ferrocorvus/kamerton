@@ -352,7 +352,7 @@
 
   function formatReportText(localReport, liveReport, secretKey) {
     const payload = {
-      kamertonVersion: '4.2.1',
+      kamertonVersion: '4.2.2',
       type: 'stress_test_report',
       local: localReport || null,
       liveAi: liveReport || null
@@ -361,7 +361,7 @@
     if (secretKey && secretKey.length >= 6) {
       json = json.split(secretKey).join('[REDACTED_KEY]');
     }
-    return `### Отчёт стресс-теста Камертон v4.2.1 (без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return `### Отчёт стресс-теста Камертон v4.2.2 (без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   K.StressTest = {

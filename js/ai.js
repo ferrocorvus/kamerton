@@ -824,7 +824,7 @@ ${whole
     const SPELL_TEMP = 0.0;
     const startedAt = Date.now();
     const techLog = {
-      version: '4.2.1',
+      version: '4.2.2',
       timestamp: new Date().toISOString(),
       task: 'spelling',
       provider: api.provider || 'unknown',
@@ -962,7 +962,7 @@ ${chunkText}`;
     const startedAt = Date.now();
 
     const techLog = {
-      version: '4.2.1',
+      version: '4.2.2',
       timestamp: new Date().toISOString(),
       task: 'deep_audit',
       provider: api.provider || 'unknown',
@@ -1129,7 +1129,7 @@ ${chunkText}`;
 
   function formatFullTechLogText({ analysis, mode, preset, opts, api }) {
     const payload = {
-      kamertonVersion: '4.2.1',
+      kamertonVersion: '4.2.2',
       exportedAt: new Date().toISOString(),
       config: {
         mode: mode ? mode.id : 'prose',
@@ -1190,7 +1190,7 @@ ${chunkText}`;
     for (const secret of keysToMask) {
       if (secret && secret.length >= 6) json = json.split(secret).join('[REDACTED_KEY]');
     }
-    return `### Техлог Камертон v4.2.1 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
+    return `### Техлог Камертон v4.2.2 (Слой 1 + Слой 2 · без API-ключа)\n\`\`\`json\n${json}\n\`\`\``;
   }
 
   function formatTechLogText(secretKeyToMask) {

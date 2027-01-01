@@ -340,6 +340,8 @@
     stressProgress: $('stressProgress'), stressProgressText: $('stressProgressText'), stressProgressFill: $('stressProgressFill'),
     stressResults: $('stressResults'), stressBenchList: $('stressBenchList'), btnCopyStressReport: $('btnCopyStressReport'),
     exportModal: $('exportModal'), btnCloseExport: $('btnCloseExport'), exportFileName: $('exportFileName'),
+    confirmModal: $('confirmModal'), confirmModalTitle: $('confirmModalTitle'), confirmModalText: $('confirmModalText'),
+    btnCloseConfirm: $('btnCloseConfirm'), btnConfirmCancel: $('btnConfirmCancel'), btnConfirmOk: $('btnConfirmOk'),
     toast: $('toast')
   };
 
@@ -378,6 +380,36 @@
   const modalLockObs = new MutationObserver(syncModalScrollLock);
   document.querySelectorAll('.modal-backdrop, .bottom-sheet').forEach(node => {
     modalLockObs.observe(node, { attributes: true, attributeFilter: ['class'] });
+  });
+
+  // Аккуратное встроенное окно подтверждения вместо системного confirm()
+  let confirmResolver = null;
+  function closeConfirmModal(answer = false) {
+    if (el.confirmModal) el.confirmModal.classList.remove('open');
+    if (confirmResolver) {
+      const fn = confirmResolver;
+      confirmResolver = null;
+      fn(Boolean(answer));
+    }
+  }
+  function askConfirm({ title = 'Подтвердите действие', message = '', okLabel = 'Продолжить', danger = false } = {}) {
+    if (!el.confirmModal) return Promise.resolve(window.confirm(message));
+    if (confirmResolver) closeConfirmModal(false);
+    if (el.confirmModalTitle) el.confirmModalTitle.textContent = title;
+    if (el.confirmModalText) el.confirmModalText.textContent = message;
+    if (el.btnConfirmOk) {
+      el.btnConfirmOk.textContent = okLabel;
+      el.btnConfirmOk.className = danger ? 'btn btn-sm btn-danger-ghost' : 'btn btn-primary btn-sm';
+    }
+    el.confirmModal.classList.add('open');
+    return new Promise((resolve) => { confirmResolver = resolve; });
+  }
+  if (el.btnCloseConfirm) el.btnCloseConfirm.addEventListener('click', () => closeConfirmModal(false));
+  if (el.btnConfirmCancel) el.btnConfirmCancel.addEventListener('click', () => closeConfirmModal(false));
+  if (el.btnConfirmOk) el.btnConfirmOk.addEventListener('click', () => closeConfirmModal(true));
+  if (el.confirmModal) el.confirmModal.addEventListener('click', (e) => { if (e.target === el.confirmModal) closeConfirmModal(false); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && el.confirmModal && el.confirmModal.classList.contains('open')) closeConfirmModal(false);
   });
 
   function syncMenuLabels() {
@@ -1513,7 +1545,7 @@
       blocks.push(`
         <div class="stress-card ${unitsPass ? 'pass' : 'fail'}">
           <div class="stress-card-head">
-            <span>Фильтры Слоя 2 и анти-галлюцинация (${local.units.length} ловушек)</span>
+            <span>Фильтры Слоя 2 и анти-галлюцинация (${loc.units.length} ловушек)</span>
             <span class="${unitsPass ? 'stress-pill-pass' : 'stress-pill-fail'}">${loc.units.filter(u => u.pass).length}/${loc.units.length} PASS</span>
           </div>
           <div class="stress-check-list">
@@ -1564,11 +1596,15 @@
   function openStressModal() {
     el.menuPopover.classList.remove('open');
     closeHelpModal();
-    renderStressBenchList();
-    if (!state.lastStressLocal && K.StressTest) {
-      state.lastStressLocal = K.StressTest.runLocalSuite();
+    try {
+      renderStressBenchList();
+      if (!state.lastStressLocal && K.StressTest) {
+        state.lastStressLocal = K.StressTest.runLocalSuite();
+      }
+      renderStressResults();
+    } catch (err) {
+      showToast('Ошибка стенда: ' + err.message);
     }
-    renderStressResults();
     if (el.stressModal) el.stressModal.classList.add('open');
   }
   function closeStressModal() {
@@ -1591,13 +1627,18 @@
     showToast('Загружен демонстрационный отрывок');
   });
 
-  el.modeSegmented.addEventListener('click', (e) => {
+  el.modeSegmented.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-mode]');
     if (!btn || btn.dataset.mode === state.modeId) return;
     const nextMode = MODES[btn.dataset.mode];
     const hadAi = Boolean(state.deepAiVerdict);
-    if (hadAi && nextMode && !confirm(`Переключить режим на «${nextMode.name}»?\n\nТекущий ИИ-аудит будет сброшен (у нового режима другие правила), но «Правописание» сохранится.`)) {
-      return;
+    if (hadAi && nextMode) {
+      const ok = await askConfirm({
+        title: `Сменить режим на «${nextMode.name}»?`,
+        message: 'Текущий «ИИ-аудит» будет сброшен, потому что у нового режима другие правила стиля.\n\nРезультаты «Правописания» и все ваши правки сохранятся.',
+        okLabel: 'Переключить режим'
+      });
+      if (!ok) return;
     }
     state.modeId = btn.dataset.mode;
     state.deepAiIssues = []; state.deepAiVerdict = null;
@@ -1717,12 +1758,19 @@
     });
   }
   if (el.stressBenchList) {
-    el.stressBenchList.addEventListener('click', (e) => {
+    el.stressBenchList.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-load-bm]');
       if (!btn || !K.StressTest) return;
       const bm = K.StressTest.BENCHMARKS.find(x => x.id === btn.dataset.loadBm);
       if (!bm) return;
-      if (el.sourceText.value.trim() && !confirm(`Заменить текст в редакторе эталоном «${bm.title}»?`)) return;
+      if (el.sourceText.value.trim()) {
+        const ok = await askConfirm({
+          title: 'Загрузить эталон в редактор?',
+          message: `Текущий текст в редакторе будет заменён на «${bm.title}».`,
+          okLabel: 'Заменить текст'
+        });
+        if (!ok) return;
+      }
       el.sourceText.value = bm.text;
       state.modeId = bm.mode;
       state.opts = { ...state.opts, ...bm.opts };
@@ -1879,8 +1927,16 @@
     });
   }
 
-  el.btnClearEditor.addEventListener('click', () => {
-    if (el.sourceText.value.trim() && !confirm('Очистить текст?')) return;
+  el.btnClearEditor.addEventListener('click', async () => {
+    if (el.sourceText.value.trim()) {
+      const ok = await askConfirm({
+        title: 'Очистить редактор?',
+        message: 'Весь текст главы и текущие результаты проверки будут очищены.',
+        okLabel: 'Очистить',
+        danger: true
+      });
+      if (!ok) return;
+    }
     el.sourceText.value = ''; state.text = ''; state.analysis = null; state.selectedIssueId = null;
     state.ignoredKeys.clear(); state.undoStack = []; state.session = null; state.deepAiIssues = []; state.deepAiVerdict = null; state.spellingIssues = []; state.spellingVerdict = null; state.xrayLayer = 'all'; if (K.AI && K.AI.resetLogs) K.AI.resetLogs();
     try { localStorage.removeItem(K_DRAFT); } catch (e) {}
@@ -2183,9 +2239,24 @@
       saveOpts(); syncMenuLabels(); renderPresetsModal();
     }
   });
-  el.chkShowPersonal.addEventListener('change', () => {
-    state.showPersonalPresets = el.chkShowPersonal.checked;
-    if (!state.showPersonalPresets && getPreset().personal) state.activePresetId = 'none';
+  el.chkShowPersonal.addEventListener('change', async () => {
+    const nextShow = el.chkShowPersonal.checked;
+    const willSwitchActive = !nextShow && getPreset().personal;
+    if (willSwitchActive && state.deepAiVerdict) {
+      const ok = await askConfirm({
+        title: 'Скрыть личные пресеты и перейти на «Стандарт»?',
+        message: 'Текущий «ИИ-аудит» был сделан с личным пресетом и будет сброшен.\n\nРезультаты «Правописания» и ваши правки сохранятся.',
+        okLabel: 'Скрыть и переключить'
+      });
+      if (!ok) {
+        el.chkShowPersonal.checked = true;
+        return;
+      }
+      state.deepAiIssues = []; state.deepAiVerdict = null;
+      if (state.xrayLayer === 'ai_deep') state.xrayLayer = 'all';
+    }
+    state.showPersonalPresets = nextShow;
+    if (willSwitchActive) state.activePresetId = 'none';
     saveOpts(); syncMenuLabels(); renderPresetsModal();
     if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
   });
@@ -2193,37 +2264,63 @@
     if (K.Books) K.Books.create(state.presets);
   });
   if (el.btnDeleteBook) {
-    el.btnDeleteBook.addEventListener('click', () => {
+    el.btnDeleteBook.addEventListener('click', async () => {
       const cur = K.Books && K.Books.selected ? K.Books.selected() : null;
       if (!cur || cur.id === 'none') return;
-      if (!confirm(`Удалить книгу «${cur.name}»?`)) return;
+      const ok = await askConfirm({
+        title: `Удалить книгу «${cur.name}»?`,
+        message: 'Глоссарий и загруженная Библия этой книги будут удалены из браузера.',
+        okLabel: 'Удалить',
+        danger: true
+      });
+      if (!ok) return;
       state.presets = state.presets.filter(p => p.id !== cur.id);
-      if (state.activePresetId === cur.id) state.activePresetId = 'none';
+      if (state.activePresetId === cur.id) {
+        state.activePresetId = 'none';
+        state.deepAiIssues = []; state.deepAiVerdict = null;
+      }
       try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
       saveOpts(); syncMenuLabels(); renderPresetsModal();
       if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
       showToast(`Книга «${cur.name}» удалена`);
     });
   }
-  el.btnSavePreset.addEventListener('click', () => {
+  el.btnSavePreset.addEventListener('click', async () => {
     try {
       const parsed = K.Books ? K.Books.read() : JSON.parse(el.presetJsonArea.value);
       if (!parsed.id || !parsed.name) throw new Error('Обязательны название и идентификатор книги.');
       const changedBook = state.activePresetId !== parsed.id;
+      const hadAi = Boolean(state.deepAiVerdict);
+      if (changedBook && hadAi) {
+        const targetTitle = parsed.id === 'none' ? '«Стандарт»' : `«${parsed.name}»`;
+        const ok = await askConfirm({
+          title: `Переключить книгу на ${targetTitle}?`,
+          message: 'Текущий «ИИ-аудит» будет сброшен, потому что у новой книги другой глоссарий и «Библия».\n\nРезультаты «Правописания» и все ваши правки сохранятся.',
+          okLabel: 'Применить книгу'
+        });
+        if (!ok) return;
+      }
       if (parsed.id !== 'none') {
         const idx = state.presets.findIndex(p => p.id === parsed.id);
         if (idx >= 0) state.presets[idx] = parsed; else state.presets.push(parsed);
         try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
       }
       state.activePresetId = parsed.id;
-      if (changedBook) { state.deepAiIssues = []; state.deepAiVerdict = null; }
+      if (changedBook) {
+        state.deepAiIssues = []; state.deepAiVerdict = null;
+        if (state.xrayLayer === 'ai_deep') state.xrayLayer = 'all';
+      }
       if (parsed.recommendedMode && MODES[parsed.recommendedMode]) {
         state.modeId = parsed.recommendedMode;
         el.modeSegmented.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === state.modeId));
       }
       saveOpts(); syncMenuLabels(); closePresetsModal();
       if (el.sourceText.value.trim()) runAnalysis(state.activeTab === 'xray');
-      showToast(parsed.id === 'none' ? 'Включён режим «Стандарт»' : `Книга «${parsed.name}» сохранена и применена`);
+      showToast(
+        parsed.id === 'none'
+          ? (changedBook && hadAi ? 'Включён «Стандарт» (ИИ-аудит сброшен, Правописание сохранено)' : 'Включён режим «Стандарт»')
+          : (changedBook && hadAi ? `Книга «${parsed.name}» применена (ИИ-аудит сброшен, Правописание сохранено)` : `Книга «${parsed.name}» сохранена и применена`)
+      );
     } catch (err) {
       el.presetJsonErr.textContent = err.message;
       el.presetJsonErr.classList.remove('hidden');
@@ -2267,8 +2364,14 @@
     });
     e.target.value = '';
   });
-  el.btnResetPresets.addEventListener('click', () => {
-    if (!confirm('Восстановить базовые пресеты? Пользовательские правки встроенных книг будут сброшены.')) return;
+  el.btnResetPresets.addEventListener('click', async () => {
+    const ok = await askConfirm({
+      title: 'Восстановить базовые пресеты?',
+      message: 'Пользовательские правки встроенных книг и добавленные книги будут сброшены к исходному набору.',
+      okLabel: 'Сбросить',
+      danger: true
+    });
+    if (!ok) return;
     state.presets = JSON.parse(JSON.stringify(DEFAULT_PRESETS));
     state.activePresetId = 'none';
     try { localStorage.setItem(K_PRESETS, JSON.stringify(state.presets)); } catch (e) {}
