@@ -1614,3 +1614,155 @@ button.api-badge:hover {
   border-radius: 999px;
   margin-left: 4px;
 }
+
+
+/* ==========================================================================
+   STEP 3.2: SPELLING TAB (ПРАВОПИСАНИЕ) & UNIFIED X-RAY LAYER TABS
+   ========================================================================== */
+:root {
+  --spell-accent: #0d9488;
+  --spell-hover: #0f766e;
+  --spell-soft: rgba(13, 148, 136, 0.12);
+  --spell-border: #14b8a6;
+  --spell-text: #0f766e;
+}
+
+[data-theme="dark"] {
+  --spell-accent: #2dd4bf;
+  --spell-hover: #14b8a6;
+  --spell-soft: rgba(45, 212, 191, 0.15);
+  --spell-border: #2dd4bf;
+  --spell-text: #5eead4;
+}
+
+[data-theme="contrast"] {
+  --spell-accent: #5ef0e0;
+  --spell-hover: #2dd4bf;
+  --spell-soft: rgba(94, 240, 224, 0.20);
+  --spell-border: #5ef0e0;
+  --spell-text: #99f6e4;
+}
+
+.btn-spell {
+  background: var(--spell-soft);
+  border: 1px solid rgba(20, 184, 166, 0.5);
+  color: var(--spell-text);
+  font-weight: 600;
+}
+.btn-spell:hover {
+  background: rgba(20, 184, 166, 0.24);
+  border-color: var(--spell-border);
+}
+
+mark.hl-spelling {
+  border-bottom: 2px solid var(--spell-border);
+  background: var(--spell-soft);
+}
+
+.pill.pill-spell.active {
+  background: var(--spell-soft);
+  border-color: rgba(20, 184, 166, 0.5);
+  color: var(--spell-text);
+}
+
+.lab-row-spell {
+  background: var(--spell-soft);
+}
+
+.verdict-spell-box {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--spell-soft);
+  border-left: 3px solid var(--spell-border);
+  font-size: 12.8px;
+  color: var(--text-primary);
+}
+
+.xray-layer-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.layer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-2);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.layer-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.layer-tab.active {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-app);
+}
+.layer-tab.layer-tab-spell.active {
+  background: var(--spell-accent);
+  border-color: var(--spell-accent);
+  color: #082f2c;
+}
+[data-theme="light"] .layer-tab.layer-tab-spell.active,
+[data-theme="sepia"] .layer-tab.layer-tab-spell.active {
+  color: #ffffff;
+}
+.layer-tab.layer-tab-ai.active {
+  background: var(--ai-grad);
+  border-color: transparent;
+  color: #ffffff;
+}
+.layer-tab .cnt {
+  font-size: 11px;
+  opacity: 0.85;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(128, 128, 140, 0.18);
+}
+
+.layer-empty-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border: 1px dashed var(--border-strong);
+  font-size: 12.8px;
+  color: var(--text-secondary);
+}
+
+.spell-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+  border-left: 3px solid var(--spell-border);
+  font-family: var(--font-editorial);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.spell-diff-old {
+  color: var(--err-text);
+  text-decoration: line-through;
+  opacity: 0.88;
+}
+.spell-diff-new {
+  color: var(--ok-text);
+  font-weight: 600;
+}
